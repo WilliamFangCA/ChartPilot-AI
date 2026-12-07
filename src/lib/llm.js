@@ -21,7 +21,7 @@ export function resolveApiEndpointUrl(protocol, rawBaseUrl, model = '', stream =
 
   if (protocol === 'gemini') {
     const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const cleanModel = (model || 'gemini-2.5-flash').replace(/^models\//, '');
+    const cleanModel = (model || 'gemini-4-carbon').replace(/^models\//, '');
     if (/\/models\/[^/]+:(streamGenerateContent|generateContent)/i.test(base)) return base;
     if (/\/v1(beta)?$/i.test(base)) return `${base}/models/${encodeURIComponent(cleanModel)}:${action}`;
     return `${base}/v1beta/models/${encodeURIComponent(cleanModel)}:${action}`;
@@ -95,6 +95,21 @@ function safeJsonParse(str, fallback = {}) {
   } catch (_) {
     return fallback;
   }
+}
+
+/**
+ * 去掉 OpenRouter 等聚合服務的 "provider/" 前綴，回傳純模型名稱
+ */
+function bareModelName(model) {
+  return String(model || '').replace(/^.*\//, '');
+}
+
+/**
+ * Claude Opus 4.7 以後（含 4.8、5.x、Sonnet/Haiku 5.x、Fable）不接受 temperature 等取樣參數，
+ * 送出會回 400。這些模型一律不帶 temperature。
+ */
+function isClaudeNoSamplingModel(model) {
+  return /claude-(opus|sonnet|haiku|fable|mythos)-(4[-.][7-9]|[5-9])/i.test(bareModelName(model));
 }
 
 /**
@@ -381,12 +396,18 @@ async function streamOpenAiTurn({
     stream: true,
     temperature: endpoint.temperature ?? 0.2,
   };
-  // o1 / o3 / o4 / gpt-5 等推理模型有時不接受 temperature 或 max_tokens
-  if (/^(o1|o3|o4|gpt-5)/i.test(endpoint.model)) {
+  // o 系列 / gpt-5 以後的推理模型不接受 temperature，需改用 max_completion_tokens
+  // （以去掉 "openai/" 等前綴後的名稱判斷，OpenRouter 也適用）
+  const bareModel = bareModelName(endpoint.model);
+  if (/^(o\d|gpt-([5-9]|\d{2,}))/i.test(bareModel)) {
     delete body.temperature;
     body.max_completion_tokens = maxTokens;
   } else {
     body.max_tokens = maxTokens;
+    // 經相容閘道呼叫新一代 Claude 時同樣不能帶 temperature
+    if (isClaudeNoSamplingModel(bareModel)) {
+      delete body.temperature;
+    }
   }
 
   if (Array.isArray(tools) && tools.length > 0) {
@@ -564,6 +585,9 @@ async function streamAnthropicTurn({
     messages: toAnthropicMessages(history),
     stream: true,
   };
+  if (isClaudeNoSamplingModel(endpoint.model)) {
+    delete body.temperature;
+  }
   if (systemPrompt) {
     body.system = systemPrompt;
   }
@@ -700,6 +724,10 @@ async function streamGeminiTurn({
       maxOutputTokens: maxTokens,
     },
   };
+  // Gemini 4 系列忽略 temperature，超出範圍會回 400，直接不送
+  if (/^gemini-([4-9]|\d{2,})/i.test(bareModelName(endpoint.model).replace(/^models\//, ''))) {
+    delete body.generationConfig.temperature;
+  }
   if (systemPrompt) {
     body.systemInstruction = {
       parts: [{ text: systemPrompt }],
