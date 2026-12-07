@@ -1,22 +1,9 @@
-<div align="center">
 
-<img src="icons/logo.png" width="96" alt="ChartPilot AI logo" />
 
-# ChartPilot AI
+**本項目不含AI算力    本項目不含AI算力    本項目不含AI算力** </br>
+**安裝後請自行尋找API使用 不知道什麼是API請自行上網搜尋**
 
-**TradingView 智慧看盤與 Pine Script v6 助手 — 自備 API Key、純前端、繁體中文**
 
-[![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#安裝)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![No backend](https://img.shields.io/badge/後端伺服器-不需要-success)](#架構與隱私)
-[![BYOK](https://img.shields.io/badge/API-自備%20Key%20(BYOK)-blue)](#設定-api)
-[![Language](https://img.shields.io/badge/介面-繁體中文-red)](#)
-
-在 TradingView 側邊欄跟 AI 對話：**幾毫秒讀完 K 線、算出支撐壓力、直接把線畫在圖上**，並能撰寫、編譯驗證、修復 Pine Script v6。
-
-</div>
-
--------------以上是AI產生的 以下是人類寫的-----------------
 預覽圖
 <img width="1845" height="912" alt="preview01" src="https://github.com/user-attachments/assets/6c83513c-2336-408b-ba3a-55c8938f303b" />
 
@@ -37,6 +24,27 @@
 本項目隨緣更新，不發其他語言版本，越少人用越好，免得Tradingview又改版或者封鎖方法
 
 -------------以上是人類寫的 以下是AI產生的-----------------
+
+
+<div align="center">
+
+<img src="icons/logo.png" width="96" alt="ChartPilot AI logo" />
+
+# ChartPilot AI
+
+**TradingView 智慧看盤與 Pine Script v6 助手 — 自備 API Key、純前端、繁體中文**
+
+[![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](#安裝)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![No backend](https://img.shields.io/badge/後端伺服器-不需要-success)](#架構與隱私)
+[![BYOK](https://img.shields.io/badge/API-自備%20Key%20(BYOK)-blue)](#設定-api)
+[![Language](https://img.shields.io/badge/介面-繁體中文-red)](#)
+
+在 TradingView 側邊欄跟 AI 對話：**幾毫秒讀完 K 線、算出支撐壓力、直接把線畫在圖上**，並能撰寫、編譯驗證、修復 Pine Script v6。
+
+</div>
+
+
 
 ## 目錄
 
