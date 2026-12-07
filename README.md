@@ -6,6 +6,8 @@
 
 預覽圖
 <img width="2745" height="1469" alt="image" src="https://github.com/user-attachments/assets/0a9c3391-b990-4b0c-9156-da45ceeaa789" />
+<img width="2738" height="1469" alt="image" src="https://github.com/user-attachments/assets/b572a195-7e95-4f11-ae01-81d69ece89c0" />
+
 
 <img width="1845" height="912" alt="preview01" src="https://github.com/user-attachments/assets/6c83513c-2336-408b-ba3a-55c8938f303b" />
 
