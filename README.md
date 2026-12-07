@@ -21,7 +21,7 @@
 <img width="1845" height="912" alt="preview01" src="https://github.com/user-attachments/assets/6c83513c-2336-408b-ba3a-55c8938f303b" />
 
 功能用人話簡單說明：自備自己的AI API 然後就可以在Chromium核心的瀏覽器裡面超快速在Tradingview裡面叫AI做事 (例如看圖、畫圖、製作回測)
-直接從底層擷取核心數值，比用ChatGPT或者Claude的chrome外掛用圖像識別快了100倍以上
+直接從底層擷取核心數值，比用ChatGPT或者Claude的chrome外掛用圖像識別快了好幾倍速度
 
 這跟Tradingview的AI Copilot有什麼不一樣? 沒什麼不一樣反而更便宜。
 
