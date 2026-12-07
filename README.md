@@ -16,7 +16,26 @@
 
 </div>
 
----
+-------------以上是AI產生的 以下是人類寫的-----------------
+預覽圖
+<img width="1845" height="912" alt="preview01" src="https://github.com/user-attachments/assets/6c83513c-2336-408b-ba3a-55c8938f303b" />
+
+功能用人話簡單說明：自備自己的AI API 然後就可以在Chromium核心的瀏覽器裡面超快速在Tradingview裡面叫AI做事 (例如看圖、畫圖、製作回測)
+直接從底層擷取核心數值，比用ChatGPT或者Claude的chrome外掛用圖像識別快了100倍以上
+
+這跟Tradingview的AI Copilot有什麼不一樣? 沒什麼不一樣反而更便宜。
+
+注意事項： 畫圖完成之後只在本機存檔，要按存到TV雲端才會同步到Tradingview裡面(之後手機平板都能看到)
+
+⚠️⚠️⚠️嚴禁頻繁按存到TV雲端，可能會被Tradingview判為爬蟲行為帳號被限制或封號 (封號不負責)⚠️⚠️⚠️
+
+安裝方法：把檔案下載之後解壓縮，之後在chrome裡面載入未封裝項目即可，上架chrome商店要錢要時間作者懶得處理
+
+
+授權：隨便拿去用，隨便拿去給AI改
+
+
+-------------以上是人類寫的 以下是AI產生的-----------------
 
 ## 目錄
 
@@ -303,8 +322,4 @@ flowchart LR
 
 見 [CHANGELOG.md](CHANGELOG.md)。
 
-## 授權與聲明
 
-以 [MIT License](LICENSE) 授權。
-
-本專案為獨立開發，與 TradingView 及任何 AI 供應商**無隸屬、贊助或背書關係**。TradingView 為其所有者之商標。
