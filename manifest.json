@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "ChartPilot AI",
+  "version": "1.4.2",
+  "description": "自備 API Key 的 TradingView 專屬 AI Copilot 與 Pine Script v6 工作室：毫秒級讀 K 線與畫線、多模型切換、編譯錯誤一鍵修復。",
+  "action": {
+    "default_title": "開啟 ChartPilot AI 側邊欄",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "clipboardWrite",
+    "sidePanel"
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.tradingview.com/*"
+      ],
+      "js": [
+        "src/content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "src/background/background.js",
+    "type": "module"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/*",
+        "src/content/page-bridge.js"
+      ],
+      "matches": [
+        "https://*.tradingview.com/*"
+      ]
+    }
+  ]
+}

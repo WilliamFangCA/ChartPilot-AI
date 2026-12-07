@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="ChartPilot AI — 自備 API Key 的 TradingView 智慧看盤 Copilot 與 Pine Script v6 開發工作室" />
+  <title>ChartPilot AI</title>
+  <link rel="stylesheet" href="src/sidepanel/sidepanel.css" />
+</head>
+<body>
+  <div id="cp-app" class="cp-app">
+    <!-- 頂部工具列（Chrome 側邊欄標題列已顯示 ChartPilot AI，此處保持精簡不重複） -->
+    <header class="cp-header">
+      <!-- 使用者頭像／外觀與個人設定快捷入口（置於模型名稱左側） -->
+      <button type="button" id="cp-profile-btn" class="cp-icon-btn cp-profile-btn" title="外觀與個人設定（字體、稱呼、頭像）" aria-label="外觀與個人設定">
+        <span id="cp-header-avatar" class="cp-header-avatar">我</span>
+      </button>
+
+      <!-- 當前模型狀態膠囊（點擊直接開啟 API 設定視窗） -->
+      <button type="button" id="cp-api-pill-btn" class="cp-api-pill" title="點擊設定 API 地址、API Key 與切換模型">
+        <span id="cp-api-pill-dot" class="cp-api-pill-dot"></span>
+        <span id="cp-api-pill-text">設定 API</span>
+      </button>
+
+      <div class="cp-header-actions">
+
+        <!-- 亮色／暗色主題切換按鈕 -->
+        <button type="button" id="cp-theme-toggle-btn" class="cp-icon-btn" title="切換為暗色主題" aria-label="切換亮色或暗色主題">
+          <!-- 暗色模式下顯示太陽圖示，亮色模式下顯示月亮圖示 -->
+          <svg id="cp-icon-sun" viewBox="0 0 24 24" fill="none" width="16" height="16" hidden>
+            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <svg id="cp-icon-moon" viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <!-- API 與系統設定按鈕 -->
+        <button type="button" id="cp-open-settings-btn" class="cp-icon-btn" title="API 連線與系統設定" aria-label="開啟設定">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" stroke-width="1.7"/>
+          </svg>
+        </button>
+
+        <!-- 常用指令範本 -->
+        <button type="button" id="cp-templates-btn" class="cp-icon-btn" title="常用指令範本" aria-label="常用指令範本">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <path d="M6 3h9l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M14 3v6h6M8.5 13h7M8.5 17h4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <!-- 歷史對話 -->
+        <button type="button" id="cp-history-btn" class="cp-icon-btn" title="歷史對話紀錄" aria-label="歷史對話紀錄">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M12 7v5l3.2 2.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <!-- 開啟新對話 -->
+        <button type="button" id="cp-new-chat-btn" class="cp-icon-btn" title="開啟新對話" aria-label="開啟新對話">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 雙核心模式切換列 -->
+    <nav class="cp-mode-tabs" role="tablist" aria-label="功能模式">
+      <button type="button" role="tab" id="cp-tab-copilot" class="cp-mode-tab active" data-mode="copilot" aria-selected="true">
+        圖表 Copilot
+      </button>
+      <button type="button" role="tab" id="cp-tab-pine" class="cp-mode-tab" data-mode="pine" aria-selected="false">
+        Pine 工作室 (v6)
+      </button>
+    </nav>
+
+    <!-- 主對話捲動區 -->
+    <main id="cp-main-scroll" class="cp-main-scroll">
+      <!-- 歡迎畫面與快捷啟動卡 -->
+      <section id="cp-welcome" class="cp-welcome">
+        <div id="cp-setup-callout" class="cp-setup-callout" hidden>
+          <div class="cp-setup-callout-body">
+            <strong>尚未填入 API 金鑰</strong>
+            <span>請先設定您的 API 地址與 API Key（支援 OpenAI、Claude、Gemini、OpenRouter 或自建端點），所有金鑰僅儲存於您的瀏覽器本機。</span>
+          </div>
+          <button type="button" id="cp-callout-open-api" class="cp-btn-primary cp-btn-sm">立即設定 API</button>
+        </div>
+
+        <div class="cp-welcome-hero">
+          <h2 id="cp-welcome-title" class="cp-welcome-title">用自然語言操控您的圖表</h2>
+          <p id="cp-welcome-sub" class="cp-welcome-sub">
+            毫秒級讀取 K 線與指標、計算關鍵支撐壓力並直接畫上 TradingView 圖表。
+          </p>
+        </div>
+
+        <div id="cp-starters" class="cp-starters"></div>
+      </section>
+
+      <!-- 訊息清單 -->
+      <div id="cp-messages" class="cp-messages" hidden></div>
+
+      <!-- 破壞性操作確認框 -->
+      <div id="cp-confirm-card" class="cp-confirm-card" hidden>
+        <div class="cp-confirm-header">
+          <span class="cp-confirm-dot"></span>
+          <strong id="cp-confirm-title">請確認是否執行操作</strong>
+        </div>
+        <p class="cp-confirm-desc">為保護您的圖表設定，AI 暫停並等待您的授權：</p>
+        <pre id="cp-confirm-params" class="cp-confirm-params" hidden></pre>
+        <div class="cp-confirm-actions">
+          <button type="button" id="cp-confirm-cancel" class="cp-btn-ghost cp-btn-sm">取消</button>
+          <button type="button" id="cp-confirm-approve" class="cp-btn-primary cp-btn-sm">確認執行</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- 當前圖表狀態與快捷工具列 -->
+    <div class="cp-chartbar">
+      <div class="cp-chart-status-wrap">
+        <span id="cp-chart-dot" class="cp-chart-dot"></span>
+        <button type="button" id="cp-chart-picker-btn" class="cp-chart-picker-btn" title="點擊切換多圖表版面中的作用中圖表">
+          <span id="cp-chart-label">未連線至圖表</span>
+          <span id="cp-chart-caret" class="cp-chart-caret" hidden>▾</span>
+        </button>
+        <button type="button" id="cp-reconnect-btn" class="cp-link-btn" hidden>重連圖表</button>
+
+        <!-- 多圖表切換選單 -->
+        <div id="cp-chart-menu" class="cp-chart-menu" hidden></div>
+      </div>
+
+      <div class="cp-chartbar-right">
+        <!-- Copilot 模式：一鍵擷取圖表視覺分析 -->
+        <button type="button" id="cp-capture-btn" class="cp-pill-action" title="擷取當前圖表畫面交給多模態 AI 進行視覺分析">
+          <svg viewBox="0 0 24 24" fill="none" width="13" height="13">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <circle cx="12" cy="13" r="4" stroke="currentColor" stroke-width="1.7"/>
+          </svg>
+          <span>截圖分析</span>
+        </button>
+
+        <!-- Pine 模式：逐字稿轉 Pine 腳本開關 -->
+        <button type="button" id="cp-transcript-btn" class="cp-pill-action" hidden title="貼上 YouTube 交易策略影片逐字稿或教學文章，自動轉為 Pine Script v6">
+          <svg viewBox="0 0 24 24" fill="none" width="13" height="13">
+            <path d="M6 2h9l5 5v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+            <path d="M14 2v6h6M8 13h8M8 17h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+          <span>逐字稿轉腳本</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- AI 繪圖專屬管理工具列（存到 TV 雲端 / 存到本機 / 載入本機 / 僅清除 AI 繪圖） -->
+    <div id="cp-drawbar" class="cp-drawbar">
+      <button type="button" id="cp-save-tv-btn" class="cp-draw-btn" title="將目前 AI 畫的圖轉為可拖曳編輯物件並儲存至 TradingView 雲端版面">
+        <svg viewBox="0 0 24 24" fill="none" width="12" height="12">
+          <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>存到 TV 雲端</span>
+      </button>
+
+      <button type="button" id="cp-save-local-btn" class="cp-draw-btn" title="將目前 AI 畫的圖保存在本機 Chrome 擴充功能中（不傳送至 TradingView 伺服器）">
+        <svg viewBox="0 0 24 24" fill="none" width="12" height="12">
+          <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <path d="M17 21v-8H7v8M7 3v5h8" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+        </svg>
+        <span>存到本機</span>
+      </button>
+
+      <button type="button" id="cp-load-local-btn" class="cp-draw-btn cp-draw-btn-load" hidden title="還原您先前儲存在本機 Chrome 擴充功能中的該商品 AI 繪圖">
+        <svg viewBox="0 0 24 24" fill="none" width="12" height="12">
+          <path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4M7 10l5 5 5-5M12 15V3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span id="cp-load-local-text">載入本機</span>
+      </button>
+
+      <button type="button" id="cp-clear-ai-btn" class="cp-draw-btn cp-draw-btn-danger" title="僅清除本擴充功能畫的圖，保留您原本在 TradingView 雲端自己畫的所有線段">
+        <svg viewBox="0 0 24 24" fill="none" width="12" height="12">
+          <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>清除 AI 繪圖</span>
+      </button>
+    </div>
+
+    <!-- 繪圖操作狀態提示條 -->
+    <div id="cp-draw-toast" class="cp-draw-toast" hidden role="status"></div>
+
+    <!-- 底部輸入區 -->
+    <footer class="cp-composer">
+      <!-- 逐字稿模式提示橫幅 -->
+      <div id="cp-transcript-banner" class="cp-transcript-banner" hidden>
+        <span>📄 <strong>逐字稿轉 Pine 模式</strong>：請在下方貼上影片字幕或策略規則文章</span>
+        <button type="button" id="cp-transcript-exit" class="cp-link-btn">退出</button>
+      </div>
+
+      <!-- 圖片／長文附件預覽列 -->
+      <div id="cp-attachment-bar" class="cp-attachment-bar" hidden></div>
+
+      <!-- 錯誤或狀態提示列 -->
+      <div id="cp-composer-alert" class="cp-composer-alert" hidden></div>
+
+      <div class="cp-input-row">
+        <input type="file" id="cp-file-input" accept="image/*" hidden />
+
+        <button type="button" id="cp-attach-btn" class="cp-composer-icon" title="上傳或貼上圖表圖片" aria-label="附加圖片">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <button type="button" id="cp-voice-btn" class="cp-composer-icon" title="中文語音輸入" aria-label="語音輸入">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
+            <rect x="9" y="2" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <textarea
+          id="cp-prompt-input"
+          class="cp-prompt-input"
+          rows="1"
+          placeholder="輸入問題或指令，例如：「標出支撐壓力並給我多空交易計畫」…"
+          aria-label="輸入對話訊息"
+        ></textarea>
+
+        <button type="button" id="cp-send-btn" class="cp-send-btn" title="送出訊息 (Enter)" aria-label="送出">
+          <svg id="cp-send-icon" viewBox="0 0 24 24" fill="none" width="15" height="15">
+            <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <svg id="cp-stop-icon" viewBox="0 0 24 24" fill="currentColor" width="13" height="13" hidden>
+            <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="cp-disclaimer">
+        輔助研究工具，非投資建議。所有金鑰與對話僅儲存在您的瀏覽器本機。
+      </div>
+    </footer>
+
+    <!-- ==================== 彈窗 1：API 連線與外觀個人化設定視窗 ==================== -->
+    <div id="cp-settings-modal" class="cp-modal-backdrop" hidden>
+      <div class="cp-modal" role="dialog" aria-modal="true" aria-labelledby="cp-settings-modal-title">
+        <div class="cp-modal-header">
+          <h2 id="cp-settings-modal-title">系統與個人設定</h2>
+          <button type="button" id="cp-settings-close-btn" class="cp-icon-btn" aria-label="關閉設定視窗">✕</button>
+        </div>
+
+        <!-- 設定分類分頁 -->
+        <div id="cp-settings-tabs" class="cp-settings-tabs" role="tablist">
+          <button type="button" role="tab" id="cp-stab-api" class="cp-settings-tab active" data-stab="api" aria-selected="true">API 連線</button>
+          <button type="button" role="tab" id="cp-stab-personal" class="cp-settings-tab" data-stab="personal" aria-selected="false">外觀與個人設定</button>
+        </div>
+
+        <div class="cp-modal-body">
+          <!-- 分頁 1：API 連線與行為設定 -->
+          <div id="cp-settings-pane-api" class="cp-settings-pane">
+            <!-- 供應商預設切換列 -->
+            <div class="cp-form-group">
+              <label class="cp-field-label">選擇供應商預設或自訂端點</label>
+              <div id="cp-provider-tabs" class="cp-provider-tabs">
+                <button type="button" class="cp-provider-tab active" data-provider="custom">自訂端點</button>
+                <button type="button" class="cp-provider-tab" data-provider="openai">OpenAI</button>
+                <button type="button" class="cp-provider-tab" data-provider="anthropic">Claude</button>
+                <button type="button" class="cp-provider-tab" data-provider="gemini">Gemini</button>
+                <button type="button" class="cp-provider-tab" data-provider="openrouter">OpenRouter</button>
+              </div>
+              <p id="cp-provider-hint" class="cp-field-hint"></p>
+            </div>
+
+            <!-- API 協議格式 -->
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-protocol-select">API 請求協議格式</label>
+              <select id="cp-protocol-select" class="cp-select">
+                <option value="openai">OpenAI 相容格式 (/chat/completions)</option>
+                <option value="anthropic">Anthropic Claude 原生格式 (/v1/messages)</option>
+                <option value="gemini">Google Gemini 原生格式 (/v1beta/models)</option>
+              </select>
+            </div>
+
+            <!-- API 地址 (Base URL) -->
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label" for="cp-base-url-input">API 地址 (Base URL)</label>
+                <button type="button" id="cp-reset-url-btn" class="cp-link-btn">還原預設網址</button>
+              </div>
+              <input
+                type="url"
+                id="cp-base-url-input"
+                class="cp-input"
+                placeholder="https://api.openai.com/v1"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div id="cp-resolved-url" class="cp-endpoint-preview"></div>
+            </div>
+
+            <!-- API Key -->
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-api-key-input">API Key（金鑰僅儲存在本機瀏覽器）</label>
+              <div class="cp-key-input-wrap">
+                <input
+                  type="password"
+                  id="cp-api-key-input"
+                  class="cp-input"
+                  placeholder="sk-..."
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button type="button" id="cp-toggle-key-vis" class="cp-key-vis-btn" title="顯示或隱藏 API Key">顯示</button>
+              </div>
+            </div>
+
+            <!-- 模型名稱 -->
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-model-input">模型名稱 (Model ID，可直接手動輸入任何型號)</label>
+              <input
+                type="text"
+                id="cp-model-input"
+                class="cp-input"
+                placeholder="例如 gpt-4.1 或 claude-sonnet-4-20250514"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <div id="cp-model-chips" class="cp-model-chips"></div>
+            </div>
+
+            <!-- 連線測試結果顯示區 -->
+            <div id="cp-test-result" class="cp-test-result" hidden></div>
+
+            <hr class="cp-divider" />
+
+            <!-- 安全與行為偏好設定 -->
+            <div class="cp-form-group">
+              <div class="cp-pref-row">
+                <div class="cp-pref-text">
+                  <span class="cp-pref-title">清除圖表或指標前先詢問我</span>
+                  <span class="cp-pref-sub">開啟時，AI 若要清空圖表繪圖或移除全部指標，必須先經過您的按鈕確認。</span>
+                </div>
+                <input type="checkbox" id="cp-pref-confirm" class="cp-checkbox" checked />
+              </div>
+
+              <div class="cp-pref-row">
+                <div class="cp-pref-text">
+                  <span class="cp-pref-title">Pine 工作室自動檢查編譯語法並修錯</span>
+                  <span class="cp-pref-sub">產出 Pine Script v6 後自動驗證語法，若有錯誤自動請 AI 修正後再輸出。</span>
+                </div>
+                <input type="checkbox" id="cp-pref-verify-pine" class="cp-checkbox" checked />
+              </div>
+
+              <div class="cp-pref-row">
+                <div class="cp-pref-text">
+                  <span class="cp-pref-title">模型溫度 (Temperature)：<strong id="cp-temp-val">0.2</strong></span>
+                  <span class="cp-pref-sub">數值越低（0.1～0.3），畫線價位計算與 Pine 程式碼語法越穩定精準。</span>
+                </div>
+                <input type="range" id="cp-temp-slider" min="0" max="1" step="0.1" value="0.2" class="cp-range" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 分頁 2：外觀與個人化設定（對話框字體、介面字體、稱呼、使用者頭像） -->
+          <div id="cp-settings-pane-personal" class="cp-settings-pane" hidden>
+            <!-- 1. 對話框文字大小 -->
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label" for="cp-chat-font-slider">對話框文字大小</label>
+                <span class="cp-font-size-badge"><strong id="cp-chat-font-val">13</strong> px</span>
+              </div>
+              <div id="cp-chat-font-presets" class="cp-font-presets">
+                <button type="button" class="cp-font-preset-btn" data-size="12">小</button>
+                <button type="button" class="cp-font-preset-btn active" data-size="13">標準</button>
+                <button type="button" class="cp-font-preset-btn" data-size="15">中</button>
+                <button type="button" class="cp-font-preset-btn" data-size="17">大</button>
+                <button type="button" class="cp-font-preset-btn" data-size="19">特大</button>
+              </div>
+              <input type="range" id="cp-chat-font-slider" min="11" max="22" step="1" value="13" class="cp-range cp-range-full" />
+              <div class="cp-font-preview-box">
+                對話預覽：支撐區間 <code>95,200 - 95,800</code>，盈虧比 1:2.5。
+              </div>
+            </div>
+
+            <!-- 2. 介面文字大小 -->
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label" for="cp-ui-font-slider">介面文字大小（分頁、按鈕、工具列、選單）</label>
+                <span class="cp-font-size-badge"><strong id="cp-ui-font-val">12</strong> px</span>
+              </div>
+              <div id="cp-ui-font-presets" class="cp-font-presets">
+                <button type="button" class="cp-font-preset-btn" data-size="11">小</button>
+                <button type="button" class="cp-font-preset-btn active" data-size="12">標準</button>
+                <button type="button" class="cp-font-preset-btn" data-size="14">中</button>
+                <button type="button" class="cp-font-preset-btn" data-size="16">大</button>
+                <button type="button" class="cp-font-preset-btn" data-size="18">特大</button>
+              </div>
+              <input type="range" id="cp-ui-font-slider" min="10" max="18" step="1" value="12" class="cp-range cp-range-full" />
+            </div>
+
+            <hr class="cp-divider" />
+
+            <!-- 3. 主色設定（文字高亮顏色與按鈕底色） -->
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label">主色（文字高亮與按鈕底色）</label>
+                <button type="button" id="cp-accent-reset-btn" class="cp-link-btn">還原預設藍</button>
+              </div>
+              <div class="cp-accent-row">
+                <div id="cp-accent-colors" class="cp-avatar-colors">
+                  <button type="button" class="cp-color-swatch active" data-accent="#2962ff" style="background:#2962ff" title="TradingView 藍（預設）" aria-label="TradingView 藍"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#089981" style="background:#089981" title="多頭翠綠" aria-label="多頭翠綠"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#0284c7" style="background:#0284c7" title="海洋天藍" aria-label="海洋天藍"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#ea580c" style="background:#ea580c" title="活力琥珀橘" aria-label="活力琥珀橘"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#e11d48" style="background:#e11d48" title="緋紅玫瑰" aria-label="緋紅玫瑰"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#7c3aed" style="background:#7c3aed" title="典雅紫羅蘭" aria-label="典雅紫羅蘭"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#0f766e" style="background:#0f766e" title="深海青綠" aria-label="深海青綠"></button>
+                  <button type="button" class="cp-color-swatch" data-accent="#334155" style="background:#334155" title="極簡石墨灰" aria-label="極簡石墨灰"></button>
+                </div>
+                <label class="cp-accent-custom-wrap" title="自訂任意主色">
+                  <input type="color" id="cp-accent-custom" value="#2962ff" aria-label="自訂主色" />
+                  <span id="cp-accent-hex-label">#2962FF</span>
+                </label>
+              </div>
+              <span class="cp-pref-sub">即時套用至主要按鈕底色、分頁高亮、重點標籤、連結與選取文字高亮。</span>
+            </div>
+
+            <hr class="cp-divider" />
+
+            <!-- 4. 如何稱呼使用者 -->
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-user-name-input">如何稱呼您</label>
+              <input
+                type="text"
+                id="cp-user-name-input"
+                class="cp-input"
+                maxlength="30"
+                placeholder="例如：Alex、老闆、陳先生（留空則顯示「您」）"
+                autocomplete="off"
+              />
+              <span class="cp-pref-sub">僅顯示在歡迎畫面與您的對話氣泡名稱（AI 回覆時會直接切入重點，不會每次先稱呼您）。</span>
+            </div>
+
+            <hr class="cp-divider" />
+
+            <!-- 5. 使用者頭像設定 -->
+            <div class="cp-form-group">
+              <label class="cp-field-label">使用者頭像</label>
+              <div class="cp-avatar-preview-row">
+                <div id="cp-avatar-preview" class="cp-avatar-preview">我</div>
+                <div class="cp-avatar-preview-meta">
+                  <strong id="cp-avatar-preview-name">您</strong>
+                  <div class="cp-avatar-upload-actions">
+                    <input type="file" id="cp-avatar-file-input" accept="image/*" hidden />
+                    <button type="button" id="cp-avatar-upload-btn" class="cp-btn-ghost cp-btn-sm">上傳圖片</button>
+                    <button type="button" id="cp-avatar-reset-btn" class="cp-link-btn">還原預設</button>
+                  </div>
+                </div>
+              </div>
+
+              <label class="cp-field-label cp-sub-label">底色（文字縮寫／圖示模式）</label>
+              <div id="cp-avatar-colors" class="cp-avatar-colors">
+                <button type="button" class="cp-color-swatch active" data-color="#2962ff" style="background:#2962ff" title="TradingView 藍" aria-label="藍色"></button>
+                <button type="button" class="cp-color-swatch" data-color="#089981" style="background:#089981" title="多頭綠" aria-label="綠色"></button>
+                <button type="button" class="cp-color-swatch" data-color="#f59e0b" style="background:#f59e0b" title="琥珀橘" aria-label="橘色"></button>
+                <button type="button" class="cp-color-swatch" data-color="#e11d48" style="background:#e11d48" title="緋紅" aria-label="紅色"></button>
+                <button type="button" class="cp-color-swatch" data-color="#0ea5e9" style="background:#0ea5e9" title="天藍" aria-label="淺藍"></button>
+                <button type="button" class="cp-color-swatch" data-color="#475569" style="background:#475569" title="岩灰" aria-label="灰色"></button>
+              </div>
+
+              <label class="cp-field-label cp-sub-label">選擇文字縮寫或內建圖示</label>
+              <div id="cp-avatar-emojis" class="cp-avatar-emojis">
+                <button type="button" class="cp-emoji-btn active" data-avatar-type="initial" title="使用稱呼首字">文字</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🧑‍💻">🧑‍💻</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="📈">📈</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🐂">🐂</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🐻">🐻</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🦈">🦈</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🦊">🦊</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🐱">🐱</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="🚀">🚀</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="💎">💎</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="☕">☕</button>
+                <button type="button" class="cp-emoji-btn" data-avatar-type="emoji" data-emoji="⚡">⚡</button>
+              </div>
+            </div>
+
+            <hr class="cp-divider" />
+
+            <!-- 重新開啟新手引導 -->
+            <div class="cp-pref-row">
+              <div class="cp-pref-text">
+                <span class="cp-pref-title">新手設定引導精靈</span>
+                <span class="cp-pref-sub">重新依序設定字體大小、稱呼、主色與 API 連線。</span>
+              </div>
+              <button type="button" id="cp-replay-onboarding-btn" class="cp-btn-ghost cp-btn-sm">重新引導</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cp-modal-footer">
+          <button type="button" id="cp-test-api-btn" class="cp-btn-ghost">⚡ 測試連線</button>
+          <button type="button" id="cp-save-api-btn" class="cp-btn-primary">儲存並套用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 彈窗 1b：全新使用者 2 步驟引導精靈 ==================== -->
+    <div id="cp-onboarding-modal" class="cp-modal-backdrop" hidden>
+      <div class="cp-modal cp-ob-modal" role="dialog" aria-modal="true" aria-labelledby="cp-ob-title">
+        <div class="cp-modal-header">
+          <h2 id="cp-ob-title">歡迎使用 ChartPilot AI</h2>
+          <div class="cp-ob-steps" aria-label="設定進度">
+            <span id="cp-ob-pill-1" class="cp-ob-step-pill active">1. 稱呼與字體</span>
+            <span class="cp-ob-step-arrow">→</span>
+            <span id="cp-ob-pill-2" class="cp-ob-step-pill">2. 連線 API</span>
+          </div>
+        </div>
+
+        <div class="cp-modal-body">
+          <!-- 步驟 1：先設定稱呼、文字大小與主色 -->
+          <div id="cp-ob-step-1" class="cp-settings-pane">
+            <p class="cp-ob-intro">先花 15 秒調整您最順眼的介面與稱呼，等等我們再幫您連接 AI 模型。</p>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-ob-name-input">1. 您的顯示稱呼（選填）</label>
+              <input
+                type="text"
+                id="cp-ob-name-input"
+                class="cp-input"
+                maxlength="30"
+                placeholder="例如：Alex、老闆、陳先生（可留空）"
+                autocomplete="off"
+              />
+            </div>
+
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label">2. 對話框文字大小</label>
+                <span class="cp-font-size-badge"><strong id="cp-ob-chat-font-val">13</strong> px</span>
+              </div>
+              <div id="cp-ob-chat-font-presets" class="cp-font-presets">
+                <button type="button" class="cp-font-preset-btn" data-size="12">小</button>
+                <button type="button" class="cp-font-preset-btn active" data-size="13">標準</button>
+                <button type="button" class="cp-font-preset-btn" data-size="15">中</button>
+                <button type="button" class="cp-font-preset-btn" data-size="17">大</button>
+                <button type="button" class="cp-font-preset-btn" data-size="19">特大</button>
+              </div>
+              <div class="cp-font-preview-box">
+                對話預覽：主要支撐 <code>95,200</code>，盈虧比 1:2.5。
+              </div>
+            </div>
+
+            <div class="cp-form-group">
+              <div class="cp-field-row">
+                <label class="cp-field-label">3. 介面文字大小</label>
+                <span class="cp-font-size-badge"><strong id="cp-ob-ui-font-val">12</strong> px</span>
+              </div>
+              <div id="cp-ob-ui-font-presets" class="cp-font-presets">
+                <button type="button" class="cp-font-preset-btn" data-size="11">小</button>
+                <button type="button" class="cp-font-preset-btn active" data-size="12">標準</button>
+                <button type="button" class="cp-font-preset-btn" data-size="14">中</button>
+                <button type="button" class="cp-font-preset-btn" data-size="16">大</button>
+                <button type="button" class="cp-font-preset-btn" data-size="18">特大</button>
+              </div>
+            </div>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label">4. 選擇您喜歡的主色</label>
+              <div id="cp-ob-accent-colors" class="cp-avatar-colors">
+                <button type="button" class="cp-color-swatch active" data-accent="#2962ff" style="background:#2962ff" title="TradingView 藍"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#089981" style="background:#089981" title="多頭翠綠"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#0284c7" style="background:#0284c7" title="海洋天藍"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#ea580c" style="background:#ea580c" title="活力琥珀橘"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#e11d48" style="background:#e11d48" title="緋紅玫瑰"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#7c3aed" style="background:#7c3aed" title="典雅紫羅蘭"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#0f766e" style="background:#0f766e" title="深海青綠"></button>
+                <button type="button" class="cp-color-swatch" data-accent="#334155" style="background:#334155" title="極簡石墨灰"></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 步驟 2：引導設定 API -->
+          <div id="cp-ob-step-2" class="cp-settings-pane" hidden>
+            <p id="cp-ob-step2-intro" class="cp-ob-intro">最後一步！填入您的 AI API 金鑰即可開始秒讀 K 線與畫圖。所有金鑰僅儲存在您的瀏覽器本機。</p>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label">選擇供應商或自訂端點</label>
+              <div id="cp-ob-provider-tabs" class="cp-provider-tabs">
+                <button type="button" class="cp-provider-tab active" data-provider="custom">自訂端點</button>
+                <button type="button" class="cp-provider-tab" data-provider="openai">OpenAI</button>
+                <button type="button" class="cp-provider-tab" data-provider="anthropic">Claude</button>
+                <button type="button" class="cp-provider-tab" data-provider="gemini">Gemini</button>
+                <button type="button" class="cp-provider-tab" data-provider="openrouter">OpenRouter</button>
+              </div>
+              <p id="cp-ob-provider-hint" class="cp-field-hint"></p>
+            </div>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-ob-protocol-select">API 協議格式</label>
+              <select id="cp-ob-protocol-select" class="cp-select">
+                <option value="openai">OpenAI 相容格式 (/chat/completions)</option>
+                <option value="anthropic">Anthropic Claude 原生格式 (/v1/messages)</option>
+                <option value="gemini">Google Gemini 原生格式 (/v1beta/models)</option>
+              </select>
+            </div>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-ob-base-url-input">API 地址 (Base URL)</label>
+              <input type="url" id="cp-ob-base-url-input" class="cp-input" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" />
+            </div>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-ob-api-key-input">API Key</label>
+              <div class="cp-key-input-wrap">
+                <input type="password" id="cp-ob-api-key-input" class="cp-input" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+                <button type="button" id="cp-ob-toggle-key-vis" class="cp-key-vis-btn">顯示</button>
+              </div>
+            </div>
+
+            <div class="cp-form-group">
+              <label class="cp-field-label" for="cp-ob-model-input">模型名稱 (Model ID)</label>
+              <input type="text" id="cp-ob-model-input" class="cp-input" placeholder="例如 gpt-4.1 或 claude-sonnet-4-20250514" autocomplete="off" spellcheck="false" />
+              <div id="cp-ob-model-chips" class="cp-model-chips"></div>
+            </div>
+
+            <div class="cp-ob-test-row">
+              <button type="button" id="cp-ob-test-btn" class="cp-btn-ghost cp-btn-sm">⚡ 測試連線</button>
+            </div>
+            <div id="cp-ob-test-result" class="cp-test-result" hidden></div>
+          </div>
+        </div>
+
+        <!-- 步驟 1 頁尾 -->
+        <div id="cp-ob-footer-1" class="cp-modal-footer">
+          <button type="button" id="cp-ob-skip-btn" class="cp-link-btn">略過引導</button>
+          <button type="button" id="cp-ob-next-btn" class="cp-btn-primary">下一步：設定 API →</button>
+        </div>
+
+        <!-- 步驟 2 頁尾 -->
+        <div id="cp-ob-footer-2" class="cp-modal-footer" hidden>
+          <button type="button" id="cp-ob-back-btn" class="cp-btn-ghost cp-btn-sm">← 上一步</button>
+          <div class="cp-ob-footer-right">
+            <button type="button" id="cp-ob-later-btn" class="cp-link-btn">稍後再設</button>
+            <button type="button" id="cp-ob-finish-btn" class="cp-btn-primary">完成並開始</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 抽屜 2：常用指令範本管理 ==================== -->
+    <div id="cp-templates-drawer" class="cp-drawer" hidden>
+      <div class="cp-drawer-header">
+        <h3>常用指令範本</h3>
+        <div class="cp-drawer-header-btns">
+          <button type="button" id="cp-add-tpl-btn" class="cp-btn-primary cp-btn-sm">+ 新增範本</button>
+          <button type="button" id="cp-close-tpl-btn" class="cp-icon-btn" aria-label="關閉範本">✕</button>
+        </div>
+      </div>
+      <!-- 新增／編輯範本表單 -->
+      <div id="cp-tpl-editor" class="cp-tpl-editor" hidden>
+        <input type="text" id="cp-tpl-name-input" class="cp-input" placeholder="範本標題（如：日內短線支撐壓力規劃）" />
+        <textarea id="cp-tpl-body-input" class="cp-textarea" rows="4" placeholder="輸入要傳給 AI 的完整指令內容…"></textarea>
+        <div class="cp-tpl-editor-btns">
+          <button type="button" id="cp-tpl-cancel-btn" class="cp-btn-ghost cp-btn-sm">取消</button>
+          <button type="button" id="cp-tpl-save-btn" class="cp-btn-primary cp-btn-sm">儲存範本</button>
+        </div>
+      </div>
+      <div id="cp-tpl-list" class="cp-drawer-list"></div>
+    </div>
+
+    <!-- ==================== 抽屜 3：本機歷史對話紀錄 ==================== -->
+    <div id="cp-history-drawer" class="cp-drawer" hidden>
+      <div class="cp-drawer-header">
+        <h3>歷史對話紀錄</h3>
+        <div class="cp-drawer-header-btns">
+          <button type="button" id="cp-clear-history-btn" class="cp-link-btn cp-danger-link">清空全部</button>
+          <button type="button" id="cp-close-history-btn" class="cp-icon-btn" aria-label="關閉歷史紀錄">✕</button>
+        </div>
+      </div>
+      <div id="cp-history-list" class="cp-drawer-list"></div>
+    </div>
+  </div>
+
+  <script type="module" src="src/sidepanel/sidepanel.js"></script>
+</body>
+</html>

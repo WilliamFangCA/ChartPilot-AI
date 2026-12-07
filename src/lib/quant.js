@@ -1,0 +1,372 @@
+/**
+ * 本地端量化數學與市場結構計算引擎
+ * 取代原版封閉式雲端後端的 compute_levels 與 compute_smc，
+ * 直接在瀏覽器記憶體對 K 線陣列算出精確價格與 Unix 秒級時間戳，避免 LLM 心算誤差。
+ */
+
+function roundPrice(v, decimals = 4) {
+  if (!Number.isFinite(v)) return v;
+  const abs = Math.abs(v);
+  const d = abs >= 1000 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : 6;
+  return Number(v.toFixed(Math.min(decimals, d) === decimals ? d : d));
+}
+
+export function calcAtr(bars, period = 14) {
+  if (!Array.isArray(bars) || bars.length < 2) return 0;
+  const trs = [];
+  for (let i = 1; i < bars.length; i++) {
+    const b = bars[i];
+    const prev = bars[i - 1];
+    const tr = Math.max(
+      b.high - b.low,
+      Math.abs(b.high - prev.close),
+      Math.abs(b.low - prev.close)
+    );
+    trs.push(tr);
+  }
+  const slice = trs.slice(-period);
+  return slice.reduce((acc, v) => acc + v, 0) / slice.length;
+}
+
+export function calcEma(values, period) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const k = 2 / (period + 1);
+  let ema = values[0];
+  for (let i = 1; i < values.length; i++) {
+    ema = values[i] * k + ema * (1 - k);
+  }
+  return ema;
+}
+
+export function calcRsi(closes, period = 14) {
+  if (!Array.isArray(closes) || closes.length <= period) return null;
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff >= 0) gains += diff;
+    else losses -= diff;
+  }
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+  for (let i = period + 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const g = diff > 0 ? diff : 0;
+    const l = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (period - 1) + g) / period;
+    avgLoss = (avgLoss * (period - 1) + l) / period;
+  }
+  if (avgLoss === 0) return 100;
+  const rs = avgGain / avgLoss;
+  return Number((100 - 100 / (1 + rs)).toFixed(2));
+}
+
+/**
+ * 尋找波段轉折高低點 (Fractal Pivot Highs / Lows)
+ */
+export function findSwingPivots(bars, left = 3, right = 3) {
+  const highs = [];
+  const lows = [];
+  if (!Array.isArray(bars) || bars.length < left + right + 1) {
+    return { highs, lows };
+  }
+
+  for (let i = left; i < bars.length - right; i++) {
+    const curH = bars[i].high;
+    const curL = bars[i].low;
+    let isHigh = true;
+    let isLow = true;
+
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue;
+      if (bars[j].high > curH) isHigh = false;
+      if (bars[j].low < curL) isLow = false;
+      if (!isHigh && !isLow) break;
+    }
+
+    if (isHigh) {
+      highs.push({ index: i, time: bars[i].time, price: roundPrice(curH), volume: bars[i].volume || 0 });
+    }
+    if (isLow) {
+      lows.push({ index: i, time: bars[i].time, price: roundPrice(curL), volume: bars[i].volume || 0 });
+    }
+  }
+  return { highs, lows };
+}
+
+/**
+ * 聚類相近轉折點形成關鍵支撐與壓力區間 (Support & Resistance Zones)
+ */
+export function computeKeyLevels(bars) {
+  if (!Array.isArray(bars) || bars.length < 15) {
+    return { error: 'K 線數量不足，無法計算關鍵價位（至少需要 15 根 K 線）。' };
+  }
+
+  const lastBar = bars[bars.length - 1];
+  const lastClose = lastBar.close;
+  const atr = calcAtr(bars, 14);
+  const closes = bars.map((b) => b.close);
+  const ema20 = calcEma(closes, 20);
+  const ema50 = bars.length >= 50 ? calcEma(closes, 50) : null;
+  const ema200 = bars.length >= 200 ? calcEma(closes, 200) : null;
+  const rsi14 = calcRsi(closes, 14);
+
+  const { highs, lows } = findSwingPivots(bars, 3, 3);
+  const candidates = [
+    ...highs.map((p) => ({ ...p, kind: 'high' })),
+    ...lows.map((p) => ({ ...p, kind: 'low' })),
+  ];
+
+  // 以 0.65 * ATR 作為區間合併寬度
+  const bandWidth = atr > 0 ? atr * 0.65 : lastClose * 0.004;
+  const clusters = [];
+
+  for (const pt of candidates) {
+    const existing = clusters.find((c) => Math.abs(c.mid - pt.price) <= bandWidth);
+    if (existing) {
+      existing.points.push(pt);
+      const prices = existing.points.map((x) => x.price);
+      existing.low = Math.min(...prices);
+      existing.high = Math.max(...prices);
+      existing.mid = prices.reduce((a, b) => a + b, 0) / prices.length;
+      existing.firstTime = Math.min(existing.firstTime, pt.time);
+      existing.lastTime = Math.max(existing.lastTime, pt.time);
+    } else {
+      clusters.push({
+        points: [pt],
+        low: pt.price,
+        high: pt.price,
+        mid: pt.price,
+        firstTime: pt.time,
+        lastTime: pt.time,
+      });
+    }
+  }
+
+  // 若單點叢集厚度過薄，給予 ±0.18 ATR 的視覺合理區間厚度
+  const minHalfThickness = atr > 0 ? atr * 0.18 : lastClose * 0.001;
+  const zones = clusters.map((c) => {
+    let zLow = c.low;
+    let zHigh = c.high;
+    if (zHigh - zLow < minHalfThickness * 2) {
+      zLow = c.mid - minHalfThickness;
+      zHigh = c.mid + minHalfThickness;
+    }
+    const role = c.mid >= lastClose ? 'resistance' : 'support';
+    // 觸及次數越多、越近期權重越高
+    const recencyScore = (c.lastTime - bars[0].time) / Math.max(1, lastBar.time - bars[0].time);
+    const strength = Number((c.points.length * 1.6 + recencyScore).toFixed(2));
+    return {
+      role,
+      midPrice: roundPrice(c.mid),
+      zoneLow: roundPrice(zLow),
+      zoneHigh: roundPrice(zHigh),
+      touches: c.points.length,
+      strength,
+      firstTouchTime: c.firstTime,
+      lastTouchTime: c.lastTime,
+      distanceAtr: atr > 0 ? Number((Math.abs(c.mid - lastClose) / atr).toFixed(2)) : null,
+    };
+  });
+
+  const supports = zones
+    .filter((z) => z.role === 'support')
+    .sort((a, b) => b.midPrice - a.midPrice)
+    .slice(0, 4);
+
+  const resistances = zones
+    .filter((z) => z.role === 'resistance')
+    .sort((a, b) => a.midPrice - b.midPrice)
+    .slice(0, 4);
+
+  // 最近一個主要波段高低點（方便直接畫 Fibonacci）
+  const recentWindow = bars.slice(-Math.min(120, bars.length));
+  let majorHigh = recentWindow[0];
+  let majorLow = recentWindow[0];
+  for (const b of recentWindow) {
+    if (b.high >= majorHigh.high) majorHigh = b;
+    if (b.low <= majorLow.low) majorLow = b;
+  }
+
+  return {
+    lastClose: roundPrice(lastClose),
+    lastBarTime: lastBar.time,
+    firstBarTime: bars[0].time,
+    barCount: bars.length,
+    atr14: roundPrice(atr),
+    indicators: {
+      ema20: ema20 != null ? roundPrice(ema20) : null,
+      ema50: ema50 != null ? roundPrice(ema50) : null,
+      ema200: ema200 != null ? roundPrice(ema200) : null,
+      rsi14,
+    },
+    nearestSupports: supports,
+    nearestResistances: resistances,
+    recentSwingRange: {
+      swingHigh: { time: majorHigh.time, price: roundPrice(majorHigh.high) },
+      swingLow: { time: majorLow.time, price: roundPrice(majorLow.low) },
+      impulseDirection: majorLow.time < majorHigh.time ? 'up' : 'down',
+    },
+    recentSwingHighs: highs.slice(-5),
+    recentSwingLows: lows.slice(-5),
+  };
+}
+
+/**
+ * SMC 聰明錢結構分析（BOS / CHoCH / 未回補 FVG 公允價值缺口 / 訂單塊 Order Blocks）
+ */
+export function computeSmcStructure(bars) {
+  if (!Array.isArray(bars) || bars.length < 20) {
+    return { error: 'K 線數量不足，無法進行 SMC 結構分析（至少需要 20 根 K 線）。' };
+  }
+
+  const atr = calcAtr(bars, 14);
+  const lastBar = bars[bars.length - 1];
+  const { highs, lows } = findSwingPivots(bars, 2, 2);
+
+  // 1. 判斷結構轉折與 BOS / CHoCH
+  let trend = 'neutral';
+  const structureBreaks = [];
+  let activeSwingHigh = highs[0] || null;
+  let activeSwingLow = lows[0] || null;
+  let hPtr = 0;
+  let lPtr = 0;
+
+  for (let i = 3; i < bars.length; i++) {
+    while (hPtr < highs.length && highs[hPtr].index <= i - 2) {
+      activeSwingHigh = highs[hPtr++];
+    }
+    while (lPtr < lows.length && lows[lPtr].index <= i - 2) {
+      activeSwingLow = lows[lPtr++];
+    }
+    const b = bars[i];
+    if (activeSwingHigh && b.close > activeSwingHigh.price && !activeSwingHigh._broken) {
+      activeSwingHigh._broken = true;
+      const kind = trend === 'bearish' ? 'CHoCH_BULLISH' : 'BOS_BULLISH';
+      trend = 'bullish';
+      structureBreaks.push({
+        kind,
+        level: activeSwingHigh.price,
+        pivotTime: activeSwingHigh.time,
+        breakTime: b.time,
+      });
+    }
+    if (activeSwingLow && b.close < activeSwingLow.price && !activeSwingLow._broken) {
+      activeSwingLow._broken = true;
+      const kind = trend === 'bullish' ? 'CHoCH_BEARISH' : 'BOS_BEARISH';
+      trend = 'bearish';
+      structureBreaks.push({
+        kind,
+        level: activeSwingLow.price,
+        pivotTime: activeSwingLow.time,
+        breakTime: b.time,
+      });
+    }
+  }
+
+  // 2. 偵測尚未完全回補的 FVG (Fair Value Gaps)
+  const minGap = atr > 0 ? atr * 0.12 : 0;
+  const unmitigatedFvgs = [];
+  const lookbackStart = Math.max(2, bars.length - 120);
+
+  for (let i = lookbackStart; i < bars.length; i++) {
+    const b0 = bars[i - 2];
+    const b2 = bars[i];
+
+    // 多頭 FVG: 第 i-2 根最高價 < 第 i 根最低價
+    if (b2.low - b0.high > minGap) {
+      let top = b2.low;
+      const bottom = b0.high;
+      let filled = false;
+      for (let k = i + 1; k < bars.length; k++) {
+        if (bars[k].low <= bottom) {
+          filled = true;
+          break;
+        }
+        if (bars[k].low < top) top = bars[k].low;
+      }
+      if (!filled && top > bottom) {
+        unmitigatedFvgs.push({
+          type: 'bullish_fvg',
+          bottom: roundPrice(bottom),
+          top: roundPrice(top),
+          startTime: bars[i - 1].time,
+          latestTime: lastBar.time,
+        });
+      }
+    }
+
+    // 空頭 FVG: 第 i-2 根最低價 > 第 i 根最高價
+    if (b0.low - b2.high > minGap) {
+      const top = b0.low;
+      let bottom = b2.high;
+      let filled = false;
+      for (let k = i + 1; k < bars.length; k++) {
+        if (bars[k].high >= top) {
+          filled = true;
+          break;
+        }
+        if (bars[k].high > bottom) bottom = bars[k].high;
+      }
+      if (!filled && top > bottom) {
+        unmitigatedFvgs.push({
+          type: 'bearish_fvg',
+          bottom: roundPrice(bottom),
+          top: roundPrice(top),
+          startTime: bars[i - 1].time,
+          latestTime: lastBar.time,
+        });
+      }
+    }
+  }
+
+  // 3. 尋找近期位移前最後一根反向 K 棒作為訂單塊 (Order Block)
+  const orderBlocks = [];
+  for (let i = lookbackStart; i < bars.length - 1; i++) {
+    const prev = bars[i - 1];
+    const disp = bars[i];
+    const body = Math.abs(disp.close - disp.open);
+    if (atr > 0 && body < atr * 1.25) continue;
+
+    // 強勢上漲位移前的最後一根黑 K = 多頭訂單塊
+    if (disp.close > disp.open && prev.close < prev.open) {
+      let mitigated = false;
+      for (let k = i + 1; k < bars.length; k++) {
+        if (bars[k].close < prev.low) { mitigated = true; break; }
+      }
+      if (!mitigated) {
+        orderBlocks.push({
+          type: 'bullish_ob',
+          low: roundPrice(prev.low),
+          high: roundPrice(prev.high),
+          time: prev.time,
+        });
+      }
+    }
+    // 強勢下跌位移前的最後一根紅 K = 空頭訂單塊
+    if (disp.close < disp.open && prev.close > prev.open) {
+      let mitigated = false;
+      for (let k = i + 1; k < bars.length; k++) {
+        if (bars[k].close > prev.high) { mitigated = true; break; }
+      }
+      if (!mitigated) {
+        orderBlocks.push({
+          type: 'bearish_ob',
+          low: roundPrice(prev.low),
+          high: roundPrice(prev.high),
+          time: prev.time,
+        });
+      }
+    }
+  }
+
+  return {
+    marketBias: trend,
+    lastClose: roundPrice(lastBar.close),
+    lastBarTime: lastBar.time,
+    atr14: roundPrice(atr),
+    recentStructureBreaks: structureBreaks.slice(-5),
+    unmitigatedFvgs: unmitigatedFvgs.slice(-6),
+    activeOrderBlocks: orderBlocks.slice(-4),
+  };
+}
