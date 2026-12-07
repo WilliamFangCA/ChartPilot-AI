@@ -5,6 +5,8 @@
 
 
 預覽圖
+<img width="2745" height="1469" alt="image" src="https://github.com/user-attachments/assets/0a9c3391-b990-4b0c-9156-da45ceeaa789" />
+
 <img width="1845" height="912" alt="preview01" src="https://github.com/user-attachments/assets/6c83513c-2336-408b-ba3a-55c8938f303b" />
 
 功能用人話簡單說明：自備自己的AI API 然後就可以在Chromium核心的瀏覽器裡面超快速在Tradingview裡面叫AI做事 (例如看圖、畫圖、製作回測)
