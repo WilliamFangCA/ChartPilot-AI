@@ -379,7 +379,7 @@ const DEFAULT_AVATAR_COLOR = '#2962ff';
 function sanitizeAvatar(raw) {
   const obj = raw && typeof raw === 'object' ? raw : {};
   const color = /^#[0-9a-f]{6}$/i.test(String(obj.color || '')) ? obj.color : DEFAULT_AVATAR_COLOR;
-  if (obj.type === 'image' && typeof obj.value === 'string' && obj.value.startsWith('data:image/')) {
+  if (obj.type === 'image' && typeof obj.value === 'string' && (obj.value.startsWith('data:image/') || obj.value.startsWith('icons/'))) {
     return { type: 'image', value: obj.value, color };
   }
   if (obj.type === 'emoji' && typeof obj.value === 'string' && obj.value.trim()) {
