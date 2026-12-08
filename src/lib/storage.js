@@ -528,6 +528,7 @@ export async function getPreferences() {
     uiFontSize,
     accentColor: sanitizeHexColor(saved.accentColor, DEFAULT_AVATAR_COLOR),
     onboardingDone: saved.onboardingDone === true,
+    minimalMode: saved.minimalMode === true,
     userName,
     userAvatar: sanitizeAvatar(saved.userAvatar),
   };
@@ -544,6 +545,7 @@ export async function savePreferences(patch) {
     uiFontSize: clampInt(merged.uiFontSize, 10, 18, 12),
     accentColor: sanitizeHexColor(merged.accentColor, DEFAULT_AVATAR_COLOR),
     onboardingDone: merged.onboardingDone === true,
+    minimalMode: merged.minimalMode === true,
     userName: typeof merged.userName === 'string' ? merged.userName.trim().slice(0, 30) : '',
     userAvatar: sanitizeAvatar(merged.userAvatar),
   };

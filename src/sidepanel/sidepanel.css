@@ -150,7 +150,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
   max-width: 175px;
+  flex-shrink: 1;
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--cp-border-strong);
@@ -250,6 +252,16 @@ body {
 .cp-icon-btn:hover {
   background: var(--cp-surface-hover);
   color: var(--cp-text);
+}
+
+.cp-icon-btn.active {
+  background: var(--cp-primary-soft);
+  color: var(--cp-primary);
+}
+
+.cp-icon-btn.active:hover {
+  background: var(--cp-primary-soft);
+  color: var(--cp-primary);
 }
 
 /* ── 模式切換列 ─────────────────────────────────────────── */
@@ -2260,3 +2272,69 @@ body {
   object-fit: contain;
   display: block;
 }
+
+/* ── 極簡模式（小螢幕專注閱讀版面） ───────────────────────── */
+html[data-minimal="true"] .cp-mode-tabs,
+html[data-minimal="true"] .cp-chartbar,
+html[data-minimal="true"] .cp-pinned-bar,
+html[data-minimal="true"] .cp-disclaimer {
+  display: none !important;
+}
+
+html[data-minimal="true"] .cp-drawbar {
+  padding: 4px 10px;
+  gap: 4px;
+}
+
+html[data-minimal="true"] .cp-drawbar .cp-chart-status-wrap {
+  gap: 4px;
+  padding: 0 3px;
+  max-width: 135px;
+}
+
+html[data-minimal="true"] .cp-drawbar .cp-chart-picker-btn {
+  padding: 0;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+}
+
+html[data-minimal="true"] .cp-composer {
+  padding: 5px 10px 6px;
+  gap: 4px;
+}
+
+html[data-minimal="true"] .cp-input-row {
+  align-items: center;
+  padding: 3px 6px;
+  gap: 4px;
+  border-radius: 7px;
+}
+
+html[data-minimal="true"] .cp-composer-icon {
+  width: 24px;
+  height: 24px;
+}
+
+html[data-minimal="true"] .cp-composer-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+html[data-minimal="true"] .cp-prompt-input {
+  height: 22px;
+  min-height: 22px;
+  max-height: 65px;
+  padding: 1px 2px;
+  line-height: 1.4;
+}
+
+html[data-minimal="true"] .cp-send-btn {
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+}
+
+html[data-minimal="true"] .cp-send-btn svg {
+  width: 13px;
+  height: 13px;
+}
+

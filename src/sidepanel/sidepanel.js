@@ -49,6 +49,7 @@ let prefs = {
   uiFontSize: 12,
   accentColor: '#2962ff',
   onboardingDone: false,
+  minimalMode: false,
   userName: '',
   userAvatar: { type: 'initial', value: '', color: '#2962ff' },
 };
@@ -91,6 +92,7 @@ const el = {
   apiPillText: document.getElementById('cp-api-pill-text'),
   profileBtn: document.getElementById('cp-profile-btn'),
   headerAvatar: document.getElementById('cp-header-avatar'),
+  minimalToggleBtn: document.getElementById('cp-minimal-toggle-btn'),
   themeToggleBtn: document.getElementById('cp-theme-toggle-btn'),
   iconSun: document.getElementById('cp-icon-sun'),
   iconMoon: document.getElementById('cp-icon-moon'),
@@ -113,6 +115,8 @@ const el = {
   confirmCancel: document.getElementById('cp-confirm-cancel'),
   confirmApprove: document.getElementById('cp-confirm-approve'),
 
+  chartbar: document.getElementById('cp-chartbar'),
+  chartStatusWrap: document.getElementById('cp-chart-status-wrap'),
   chartDot: document.getElementById('cp-chart-dot'),
   chartPickerBtn: document.getElementById('cp-chart-picker-btn'),
   chartLabel: document.getElementById('cp-chart-label'),
@@ -266,6 +270,32 @@ async function handleToggleTheme() {
   const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
   const next = await setTheme(current === 'dark' ? 'light' : 'dark');
   applyThemeToDom(next);
+}
+
+// ── 1a. 極簡模式切換（小螢幕專注閱讀） ────────────────────────
+function applyMinimalModeToDom(enabled) {
+  const on = Boolean(enabled);
+  document.documentElement.setAttribute('data-minimal', on ? 'true' : 'false');
+  if (el.minimalToggleBtn) {
+    el.minimalToggleBtn.classList.toggle('active', on);
+    el.minimalToggleBtn.setAttribute('aria-pressed', String(on));
+    el.minimalToggleBtn.title = on ? '退出極簡模式（還原完整介面）' : '切換為極簡模式（適合小螢幕）';
+  }
+  if (el.chartStatusWrap && el.saveLocalBtn && el.chartbar) {
+    if (on) {
+      el.saveLocalBtn.insertAdjacentElement('afterend', el.chartStatusWrap);
+    } else {
+      el.chartbar.prepend(el.chartStatusWrap);
+    }
+  }
+  updatePromptPlaceholder();
+  autoResizePrompt();
+}
+
+async function handleToggleMinimalMode() {
+  const next = !prefs.minimalMode;
+  prefs = await savePreferences({ minimalMode: next });
+  applyMinimalModeToDom(prefs.minimalMode);
 }
 
 // ── 1b. 字體大小、主色、使用者稱呼與頭像套用 ───────────────────
@@ -1062,6 +1092,24 @@ async function handleOnboardingSkip() {
 }
 
 // ── 4. 模式切換與新對話範本首頁 ──────────────────────────────
+function updatePromptPlaceholder() {
+  const isPine = activeMode === 'pine';
+  const isMinimal = Boolean(prefs.minimalMode);
+  if (transcriptMode) {
+    el.promptInput.placeholder = isMinimal
+      ? '貼上交易影片逐字稿…'
+      : '貼上 YouTube 交易影片逐字稿（或輸入補充條件）…';
+  } else if (isPine) {
+    el.promptInput.placeholder = isMinimal
+      ? '輸入 Pine Script v6 需求…'
+      : '描述想寫或修改的 Pine Script v6 策略／指標…';
+  } else {
+    el.promptInput.placeholder = isMinimal
+      ? '輸入盤面問題或畫線指令…'
+      : '詢問盤面或下達畫線指令，例如：「標出支撐壓力區並畫做多規劃」…';
+  }
+}
+
 function renderWelcomeAndMode() {
   const isPine = activeMode === 'pine';
   el.tabCopilot.classList.toggle('active', !isPine);
@@ -1075,12 +1123,7 @@ function renderWelcomeAndMode() {
     setTranscriptMode(false);
   }
 
-  el.promptInput.placeholder = transcriptMode
-    ? '貼上 YouTube 交易影片逐字稿（或輸入補充條件）…'
-    : isPine
-      ? '描述想寫或修改的 Pine Script v6 策略／指標…'
-      : '詢問盤面或下達畫線指令，例如：「標出支撐壓力區並畫做多規劃」…';
-
+  updatePromptPlaceholder();
   void renderTemplatesList();
 }
 
@@ -1354,8 +1397,14 @@ function updateSendButtonState() {
 }
 
 function autoResizePrompt() {
+  if (!el.promptInput.value) {
+    el.promptInput.style.height = '';
+    updateSendButtonState();
+    return;
+  }
+  const maxHeight = prefs.minimalMode ? 65 : 130;
   el.promptInput.style.height = 'auto';
-  el.promptInput.style.height = `${Math.min(el.promptInput.scrollHeight, 130)}px`;
+  el.promptInput.style.height = `${Math.min(el.promptInput.scrollHeight, maxHeight)}px`;
   updateSendButtonState();
 }
 
@@ -2157,7 +2206,8 @@ function toggleVoiceInput() {
 
 // ── 10. 事件綁定與初始化 ─────────────────────────────────────
 function bindEvents() {
-  // 主題切換
+  // 極簡模式與主題切換
+  el.minimalToggleBtn?.addEventListener('click', () => void handleToggleMinimalMode());
   el.themeToggleBtn.addEventListener('click', () => void handleToggleTheme());
 
   // AI 繪圖工具列
@@ -2835,6 +2885,7 @@ async function init() {
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
   applyAccentColorToDom(prefs.accentColor);
   applyProfileToUi();
+  applyMinimalModeToDom(prefs.minimalMode);
   updateHeaderApiStatus();
   if (el.settingsVersion) {
     const ver = chrome.runtime.getManifest?.()?.version || '1.5.0';

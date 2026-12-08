@@ -24,6 +24,13 @@
 
       <div class="cp-header-actions">
 
+        <!-- 極簡模式切換按鈕（小螢幕專注閱讀） -->
+        <button type="button" id="cp-minimal-toggle-btn" class="cp-icon-btn" title="切換為極簡模式（適合小螢幕）" aria-label="切換極簡模式" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" width="16" height="16" aria-hidden="true">
+            <path d="M4 14h6v6M20 10h-6V4M10 14l-6 6M14 10l6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
         <!-- 亮色／暗色主題切換按鈕 -->
         <button type="button" id="cp-theme-toggle-btn" class="cp-icon-btn" title="切換為暗色主題" aria-label="切換亮色或暗色主題">
           <!-- 暗色模式下顯示太陽圖示，亮色模式下顯示月亮圖示 -->
@@ -166,8 +173,8 @@
     </main>
 
     <!-- 當前圖表狀態與快捷工具列 -->
-    <div class="cp-chartbar">
-      <div class="cp-chart-status-wrap">
+    <div id="cp-chartbar" class="cp-chartbar">
+      <div id="cp-chart-status-wrap" class="cp-chart-status-wrap">
         <span id="cp-chart-dot" class="cp-chart-dot"></span>
         <button type="button" id="cp-chart-picker-btn" class="cp-chart-picker-btn" title="點擊切換多圖表版面中的作用中圖表">
           <span id="cp-chart-label">未連線至圖表</span>
