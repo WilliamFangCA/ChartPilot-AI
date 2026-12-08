@@ -240,6 +240,7 @@ const el = {
   obUiFontVal: document.getElementById('cp-ob-ui-font-val'),
   obUiFontPresets: document.getElementById('cp-ob-ui-font-presets'),
   obAccentColors: document.getElementById('cp-ob-accent-colors'),
+  obAvatarEmojis: document.getElementById('cp-ob-avatar-emojis'),
   obStep2Intro: document.getElementById('cp-ob-step2-intro'),
   obProviderTabs: document.getElementById('cp-ob-provider-tabs'),
   obProviderHint: document.getElementById('cp-ob-provider-hint'),
@@ -872,6 +873,14 @@ function renderOnboardingStep1() {
   el.obAccentColors.querySelectorAll('.cp-color-swatch').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.accent?.toLowerCase() === obDraft.accentColor.toLowerCase());
   });
+  if (el.obAvatarEmojis) {
+    const av = obDraft.userAvatar || { type: 'initial', value: '', color: '#2962ff' };
+    el.obAvatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
+      const isInit = btn.dataset.avatarType === 'initial' && av.type === 'initial';
+      const isEmo = btn.dataset.avatarType === 'emoji' && av.type === 'emoji' && btn.dataset.emoji === av.value;
+      btn.classList.toggle('active', isInit || isEmo);
+    });
+  }
 }
 
 function syncOnboardingApiDraft() {
@@ -949,6 +958,7 @@ function openOnboarding() {
     chatFontSize: prefs.chatFontSize ?? 13,
     uiFontSize: prefs.uiFontSize ?? 12,
     accentColor: prefs.accentColor || '#2962ff',
+    userAvatar: { ...(prefs.userAvatar || { type: 'initial', value: '', color: '#2962ff' }) },
     api: JSON.parse(JSON.stringify(apiConfig)),
   };
   el.obApiKeyInput.type = 'password';
@@ -967,6 +977,7 @@ async function handleOnboardingNext() {
     chatFontSize: obDraft.chatFontSize,
     uiFontSize: obDraft.uiFontSize,
     accentColor: obDraft.accentColor,
+    userAvatar: obDraft.userAvatar,
   });
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
   applyAccentColorToDom(prefs.accentColor);
@@ -1010,6 +1021,7 @@ async function handleOnboardingFinish() {
     chatFontSize: obDraft.chatFontSize,
     uiFontSize: obDraft.uiFontSize,
     accentColor: obDraft.accentColor,
+    userAvatar: obDraft.userAvatar,
     onboardingDone: true,
   });
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
@@ -1027,6 +1039,7 @@ async function handleOnboardingSkip() {
     patch.chatFontSize = obDraft.chatFontSize;
     patch.uiFontSize = obDraft.uiFontSize;
     patch.accentColor = obDraft.accentColor;
+    patch.userAvatar = obDraft.userAvatar;
   }
   prefs = await savePreferences(patch);
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
@@ -2133,6 +2146,20 @@ function bindEvents() {
       renderOnboardingStep1();
     });
   });
+  if (el.obAvatarEmojis) {
+    el.obAvatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!obDraft) return;
+        const type = btn.dataset.avatarType;
+        if (type === 'emoji') {
+          obDraft.userAvatar = { type: 'emoji', value: btn.dataset.emoji || '📈', color: obDraft.userAvatar?.color || '#2962ff' };
+        } else {
+          obDraft.userAvatar = { type: 'initial', value: '', color: obDraft.userAvatar?.color || '#2962ff' };
+        }
+        renderOnboardingStep1();
+      });
+    });
+  }
 
   el.obProviderTabs.querySelectorAll('.cp-provider-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
