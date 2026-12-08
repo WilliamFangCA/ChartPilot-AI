@@ -977,14 +977,35 @@ function openOnboarding() {
 }
 
 function resolveOnboardingIdentity(draft, isSkip = false) {
-  const rawName = (el.obNameInput.value || '').trim().slice(0, 30);
-  const userName = rawName || '韭菜';
   const defaultLeekAvatar = { type: 'image', value: 'icons/leek.png', color: '#2962ff' };
-  let userAvatar = draft.userAvatar || defaultLeekAvatar;
-  if (isSkip || (!draft.avatarTouched && userAvatar.type === 'initial')) {
-    userAvatar = defaultLeekAvatar;
+  if (isSkip) {
+    return { userName: '韭菜', userAvatar: defaultLeekAvatar };
   }
-  return { userName, userAvatar };
+
+  const rawName = (el.obNameInput.value || '').trim().slice(0, 30);
+  const hasName = rawName.length > 0;
+  const touchedAvatar = Boolean(draft.avatarTouched);
+  const av = draft.userAvatar || { type: 'initial', value: '', color: '#2962ff' };
+  const isLeek = av.type === 'image' && av.value === 'icons/leek.png';
+
+  // 1. 什麼都沒填也沒選頭像 → 韭菜 + leek.png
+  if (!hasName && !touchedAvatar) {
+    return { userName: '韭菜', userAvatar: defaultLeekAvatar };
+  }
+  // 2. 只設定稱呼 → 該稱呼 + 稱呼首字
+  if (hasName && !touchedAvatar) {
+    return { userName: rawName, userAvatar: { type: 'initial', value: '', color: av.color || '#2962ff' } };
+  }
+  // 3. 只設定頭像（選到 leek.png）→ 韭菜 + leek.png
+  if (!hasName && touchedAvatar && isLeek) {
+    return { userName: '韭菜', userAvatar: av };
+  }
+  // 4. 只設定頭像（leek.png 以外）→ 使用者 + 所選頭像
+  if (!hasName && touchedAvatar) {
+    return { userName: '使用者', userAvatar: av };
+  }
+  // 5. 稱呼與頭像皆有設定
+  return { userName: rawName, userAvatar: av };
 }
 
 async function handleOnboardingNext() {
