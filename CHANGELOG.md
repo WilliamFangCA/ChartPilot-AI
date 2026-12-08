@@ -1,5 +1,9 @@
 # 版本紀錄
 
+## 1.4.3
+- 更新各供應商預設與建議 AI 模型清單（`gpt-6.2-astra`、`claude-opus-5-5`、`gemini-4-carbon`、`deepseek-v4-pro` 等，OpenRouter DeepSeek 改為支援圖片輸入的 `deepseek/deepseek-v4.1-flash`），並同步更新設定頁與新手引導模型範例文字（感謝 [@WilliamFangCA](https://github.com/WilliamFangCA) 貢獻 [#1](https://github.com/k68452633/ChartPilot-AI/pull/1)）。
+- 改善新一代模型參數相容性：對 GPT-5+／o 系列改送 `max_completion_tokens` 並移除 `temperature`；對 Claude Opus 4.7+／5.x（直連與 OpenAI 相容閘道）及 Gemini 4+ 移除 `temperature`，避免回傳 HTTP 400。
+
 ## 1.4.2
 - 更換專案主圖示與全尺寸縮圖（`16×16`、`32×32`、`48×48`、`128×128`、`256×256`），採用超採樣抗鋸齒圓角、留白邊距與細緻邊框，並針對小尺寸縮圖最佳化裁切與清晰度。
 
