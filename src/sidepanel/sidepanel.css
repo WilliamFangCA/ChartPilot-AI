@@ -1632,10 +1632,83 @@ body {
   min-width: 78px;
 }
 
+.cp-tpl-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--cp-bg);
+  border: 1px solid var(--cp-border);
+}
+
+.cp-tpl-opt-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cp-tpl-opt-check input[type="checkbox"] {
+  accent-color: var(--cp-primary);
+  cursor: pointer;
+}
+
 .cp-tpl-editor-btns {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* F4：對話中釘選範本快捷列 */
+.cp-pinned-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 0 6px;
+  scrollbar-width: thin;
+}
+
+.cp-pinned-bar::-webkit-scrollbar {
+  height: 4px;
+}
+
+.cp-pinned-chip {
+  flex: 0 0 auto;
+  appearance: none;
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.cp-pinned-chip:hover:not(:disabled) {
+  border-color: var(--cp-primary-border, var(--cp-primary));
+  background: var(--cp-primary-soft, rgba(41, 98, 255, 0.08));
+  color: var(--cp-primary);
+}
+
+.cp-pinned-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cp-pinned-chip-star {
+  color: #f59e0b;
+  font-size: 11px;
 }
 
 .cp-drawer-list {

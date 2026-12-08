@@ -93,6 +93,7 @@ let prefs = {
 };
 let activeMode = 'copilot';
 let sessionId = createId();
+let sessionLastSymbol = '';
 let uiMessages = []; // [{ id, role: 'user'|'ai', text, image?, pasted?, streaming?, phase?, thinking?, tools?, showDetails?, elapsedMs?, failed? }]
 let llmHistory = []; // 傳給 LLM 的標準對話歷史
 let isGenerating = false;
@@ -256,6 +257,7 @@ const el = {
 
   // 內嵌範本與歷史抽屜
   settingsVersion: document.getElementById('cp-settings-version'),
+  pinnedBar: document.getElementById('cp-pinned-bar'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
   tplTabs: document.getElementById('cp-tpl-tabs'),
   tplSearchInput: document.getElementById('cp-tpl-search-input'),
@@ -264,6 +266,10 @@ const el = {
   tplNameInput: document.getElementById('cp-tpl-name-input'),
   tplCategorySelect: document.getElementById('cp-tpl-category-select'),
   tplBodyInput: document.getElementById('cp-tpl-body-input'),
+  tplOpts: document.getElementById('cp-tpl-opts'),
+  tplOptClear: document.getElementById('cp-tpl-opt-clear'),
+  tplOptCapture: document.getElementById('cp-tpl-opt-capture'),
+  tplOptSave: document.getElementById('cp-tpl-opt-save'),
   tplCancelBtn: document.getElementById('cp-tpl-cancel-btn'),
   tplSaveBtn: document.getElementById('cp-tpl-save-btn'),
   tplList: document.getElementById('cp-tpl-list'),
@@ -1151,11 +1157,13 @@ function renderMessages() {
     el.welcome.hidden = false;
     el.messages.hidden = true;
     el.messages.innerHTML = '';
+    void renderPinnedBar();
     return;
   }
 
   el.welcome.hidden = true;
   el.messages.hidden = false;
+  void renderPinnedBar();
 
   el.messages.innerHTML = uiMessages
     .map((m) => {
@@ -1294,6 +1302,11 @@ function updateSendButtonState() {
   el.sendBtn.classList.toggle('stopping', isGenerating);
   el.sendBtn.disabled = !isGenerating && !hasContent;
   el.sendBtn.title = isGenerating ? '停止生成' : '送出訊息 (Enter)';
+  if (el.pinnedBar) {
+    for (const chip of el.pinnedBar.querySelectorAll('.cp-pinned-chip')) {
+      chip.disabled = isGenerating;
+    }
+  }
 }
 
 function autoResizePrompt() {
@@ -1305,12 +1318,16 @@ function autoResizePrompt() {
 async function persistCurrentSession() {
   const finishedMsgs = uiMessages.filter((m) => !m.streaming);
   if (finishedMsgs.length === 0) return;
+  if (chartState.symbol) {
+    sessionLastSymbol = chartState.symbol;
+  }
   const firstUser = finishedMsgs.find((m) => m.role === 'user');
   const title = (firstUser?.text || '圖表對話').slice(0, 48);
   await upsertSession({
     id: sessionId,
     title,
     mode: activeMode,
+    lastSymbol: sessionLastSymbol || '',
     updatedAt: Date.now(),
     uiMessages: finishedMsgs.map((m) => ({ ...m, streaming: false })),
     llmHistory: llmHistory.slice(-24),
@@ -1493,6 +1510,7 @@ function stopGeneration() {
 function startNewChat() {
   if (isGenerating) stopGeneration();
   sessionId = createId();
+  sessionLastSymbol = '';
   uiMessages = [];
   llmHistory = [];
   attachedImage = null;
@@ -1516,6 +1534,9 @@ function syncTemplateTabsUi() {
     activeTemplateCategory = 'pinned';
   }
   el.tplCategorySelect.hidden = isPine;
+  if (el.tplOpts) {
+    el.tplOpts.hidden = isPine;
+  }
   for (const btn of el.tplTabs.querySelectorAll('.cp-tpl-tab')) {
     const cat = btn.dataset.tplCat;
     btn.hidden = isPine && !['all', 'pinned'].includes(cat);
@@ -1525,20 +1546,82 @@ function syncTemplateTabsUi() {
   }
 }
 
-async function executeTemplate(tpl) {
+function fillTemplateIntoInput(tpl) {
   el.tplEditor.hidden = true;
-  if (tpl.autoCapture && activeMode === 'copilot') {
+  el.promptInput.value = tpl.body;
+  autoResizePrompt();
+  el.promptInput.focus();
+  const len = el.promptInput.value.length;
+  el.promptInput.setSelectionRange(len, len);
+}
+
+async function executeTemplate(tpl) {
+  if (isGenerating) return;
+  el.tplEditor.hidden = true;
+  const isCopilot = activeMode === 'copilot';
+
+  // F3 前置動作 1：畫圖前先清除舊 AI 繪圖（只刪 AI 圖，不動使用者原圖）
+  if (isCopilot && tpl.clearAiBefore && chartState.connected) {
+    await execOnChart('clear_ai_drawings', {}).catch(() => {});
+  }
+
+  // F3 前置動作 2：執行前自動擷取圖表截圖
+  let overrideImage = null;
+  if (isCopilot && tpl.autoCapture) {
     showComposerAlert('');
     const res = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' });
     if (!res?.ok || !res.dataUrl) {
       showComposerAlert(res?.error || '無法擷取圖表畫面，請確認 TradingView 圖表分頁已打開。');
       return;
     }
-    const compressed = await compressImageDataUrl(res.dataUrl);
-    await sendUserMessage(tpl.body, { overrideImage: compressed });
+    overrideImage = await compressImageDataUrl(res.dataUrl);
+  }
+
+  await sendUserMessage(tpl.body, overrideImage ? { overrideImage } : {});
+
+  // F3 後置動作 3：執行完畢後自動將 AI 繪圖存到本機
+  if (isCopilot && tpl.autoSaveLocal && chartState.connected) {
+    const res = await execOnChart('get_ai_drawings', {}).catch(() => null);
+    const specs = res?.status === 'ok' ? (res.result?.specs || []) : [];
+    if (specs.length > 0) {
+      const sym = res.result.symbol || chartState.symbol;
+      await saveLocalDrawingsForSymbol(sym, specs);
+      await refreshLocalSavedDrawingsBadge();
+      showDrawToast(`✓ 已自動將 ${specs.length} 個 AI 繪圖存到本機（${shortSymbol(sym)}）`, 'ok');
+    }
+  }
+}
+
+// F4：對話進行中於輸入框上方顯示釘選範本快捷列
+async function renderPinnedBar() {
+  if (!el.pinnedBar) return;
+  if (uiMessages.length === 0) {
+    el.pinnedBar.hidden = true;
+    el.pinnedBar.innerHTML = '';
     return;
   }
-  await sendUserMessage(tpl.body);
+  const list = await getTemplates(activeMode);
+  const pinned = list.filter((t) => t.pinned);
+  if (pinned.length === 0) {
+    el.pinnedBar.hidden = true;
+    el.pinnedBar.innerHTML = '';
+    return;
+  }
+
+  el.pinnedBar.innerHTML = '';
+  for (const tpl of pinned) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'cp-pinned-chip';
+    chip.disabled = isGenerating;
+    chip.title = tpl.body;
+    chip.innerHTML = `<span class="cp-pinned-chip-star">★</span><span>${escapeHtml(tpl.name)}</span>`;
+    chip.addEventListener('click', () => {
+      void executeTemplate(tpl);
+    });
+    el.pinnedBar.appendChild(chip);
+  }
+  el.pinnedBar.hidden = false;
 }
 
 async function renderTemplatesList() {
@@ -1565,6 +1648,7 @@ async function renderTemplatesList() {
   el.tplList.innerHTML = '';
   if (list.length === 0) {
     el.tplList.innerHTML = '<div class="cp-empty-note">尚無範本，點擊右上角「+ 新增範本」建立專屬指令。</div>';
+    void renderPinnedBar();
     return;
   }
   if (filtered.length === 0) {
@@ -1572,6 +1656,7 @@ async function renderTemplatesList() {
       ? '尚未釘選任何範本，可點擊範本旁的「☆」加入常用釘選。'
       : '找不到符合條件的範本，請調整分類頁籤或搜尋關鍵字。';
     el.tplList.innerHTML = `<div class="cp-empty-note">${emptyMsg}</div>`;
+    void renderPinnedBar();
     return;
   }
 
@@ -1580,16 +1665,23 @@ async function renderTemplatesList() {
     item.className = 'cp-drawer-item';
     const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '自訂';
     const badgeHtml = !isPine ? `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>` : '';
-    const capHtml = !isPine && tpl.autoCapture ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行時自動擷取圖表畫面">📷 截圖</span>' : '';
+    const optBadges = !isPine
+      ? [
+          tpl.clearAiBefore ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行前先清除舊 AI 繪圖">🧹 清舊圖</span>' : '',
+          tpl.autoCapture ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行前自動擷取圖表畫面">📷 截圖</span>' : '',
+          tpl.autoSaveLocal ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行後自動將 AI 繪圖存到本機">💾 存本機</span>' : '',
+        ].join('')
+      : '';
     item.innerHTML = `
       <div class="cp-drawer-item-top">
         <div class="cp-drawer-item-heading">
           <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
           <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
-          ${badgeHtml}${capHtml}
+          ${badgeHtml}${optBadges}
         </div>
         <div class="cp-drawer-item-acts">
           <button type="button" class="cp-btn-primary cp-btn-sm" data-run-tpl="${tpl.id}">執行</button>
+          <button type="button" class="cp-btn-ghost cp-btn-sm" data-fill-tpl="${tpl.id}" title="填入輸入框微調後再送出">填入</button>
           <button type="button" class="cp-btn-ghost cp-btn-sm" data-edit-tpl="${tpl.id}">編輯</button>
           <button type="button" class="cp-icon-btn" data-del-tpl="${tpl.id}" title="刪除">🗑</button>
         </div>
@@ -1604,11 +1696,17 @@ async function renderTemplatesList() {
     item.querySelector(`[data-run-tpl="${tpl.id}"]`).addEventListener('click', () => {
       void executeTemplate(tpl);
     });
+    item.querySelector(`[data-fill-tpl="${tpl.id}"]`).addEventListener('click', () => {
+      fillTemplateIntoInput(tpl);
+    });
     item.querySelector(`[data-edit-tpl="${tpl.id}"]`).addEventListener('click', () => {
       editingTemplateId = tpl.id;
       el.tplNameInput.value = tpl.name;
       el.tplCategorySelect.value = TEMPLATE_CATEGORIES[tpl.category] ? tpl.category : 'custom';
       el.tplBodyInput.value = tpl.body;
+      el.tplOptClear.checked = Boolean(tpl.clearAiBefore);
+      el.tplOptCapture.checked = Boolean(tpl.autoCapture);
+      el.tplOptSave.checked = Boolean(tpl.autoSaveLocal);
       el.tplEditor.hidden = false;
     });
     item.querySelector(`[data-del-tpl="${tpl.id}"]`).addEventListener('click', async () => {
@@ -1618,6 +1716,21 @@ async function renderTemplatesList() {
     });
     el.tplList.appendChild(item);
   }
+  void renderPinnedBar();
+}
+
+function inferSessionLastSymbol(s) {
+  if (s?.lastSymbol) return String(s.lastSymbol).trim();
+  const msgs = Array.isArray(s?.uiMessages) ? s.uiMessages : [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const tools = Array.isArray(msgs[i]?.tools) ? msgs[i].tools : [];
+    for (let j = tools.length - 1; j >= 0; j -= 1) {
+      const t = tools[j];
+      const sym = t?.args?.symbol || t?.result?.symbol || t?.result?.newSymbol;
+      if (typeof sym === 'string' && sym.trim()) return sym.trim();
+    }
+  }
+  return '';
 }
 
 async function openHistoryDrawer() {
@@ -1637,6 +1750,8 @@ async function renderHistoryList() {
     const item = document.createElement('div');
     item.className = 'cp-drawer-item';
     const dateStr = s.updatedAt ? new Date(s.updatedAt).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+    const lastSym = inferSessionLastSymbol(s);
+    const symMeta = lastSym ? ` · ${escapeHtml(shortSymbol(lastSym))}` : '';
     item.innerHTML = `
       <div class="cp-drawer-item-top">
         <span class="cp-drawer-item-title">${escapeHtml(s.title || '未命名對話')}</span>
@@ -1645,11 +1760,12 @@ async function renderHistoryList() {
           <button type="button" class="cp-icon-btn" data-del-ses="${s.id}" title="刪除">🗑</button>
         </div>
       </div>
-      <div class="cp-drawer-item-body">${s.mode === 'pine' ? 'Pine 工作室' : '圖表 Copilot'} · ${escapeHtml(dateStr)}</div>
+      <div class="cp-drawer-item-body">${s.mode === 'pine' ? 'Pine 工作室' : '圖表 Copilot'}${symMeta} · ${escapeHtml(dateStr)}</div>
     `;
-    item.querySelector(`[data-load-ses="${s.id}"]`).addEventListener('click', () => {
+    item.querySelector(`[data-load-ses="${s.id}"]`).addEventListener('click', async () => {
       if (isGenerating) stopGeneration();
       sessionId = s.id;
+      sessionLastSymbol = lastSym;
       activeMode = s.mode === 'pine' ? 'pine' : 'copilot';
       uiMessages = Array.isArray(s.uiMessages) ? s.uiMessages : [];
       llmHistory = Array.isArray(s.llmHistory) ? s.llmHistory : [];
@@ -1657,6 +1773,18 @@ async function renderHistoryList() {
       renderWelcomeAndMode();
       renderMessages();
       scrollToBottom(true);
+
+      // 自動切換回該歷史對話最後使用的商品
+      if (lastSym) {
+        await refreshChartContext();
+        if (chartState.connected && chartState.symbol !== lastSym) {
+          const res = await execOnChart('change_symbol', { symbol: lastSym }).catch(() => null);
+          if (res?.status === 'ok') {
+            await refreshChartContext();
+            showDrawToast(`✓ 已自動切換回該對話最後商品：${shortSymbol(lastSym)}`, 'ok');
+          }
+        }
+      }
     });
     item.querySelector(`[data-del-ses="${s.id}"]`).addEventListener('click', async () => {
       await deleteSession(s.id);
@@ -1997,6 +2125,9 @@ function bindEvents() {
       ? activeTemplateCategory
       : 'custom';
     el.tplBodyInput.value = el.promptInput.value.trim();
+    el.tplOptClear.checked = false;
+    el.tplOptCapture.checked = false;
+    el.tplOptSave.checked = false;
     el.tplEditor.hidden = false;
     el.tplNameInput.focus();
   });
@@ -2004,16 +2135,31 @@ function bindEvents() {
   el.tplSaveBtn.addEventListener('click', async () => {
     const name = el.tplNameInput.value.trim() || '自訂指令範本';
     const body = el.tplBodyInput.value.trim();
-    const category = activeMode === 'pine'
+    const isPine = activeMode === 'pine';
+    const category = isPine
       ? 'custom'
       : (TEMPLATE_CATEGORIES[el.tplCategorySelect.value] ? el.tplCategorySelect.value : 'custom');
+    const clearAiBefore = !isPine && el.tplOptClear.checked;
+    const autoCapture = !isPine && el.tplOptCapture.checked;
+    const autoSaveLocal = !isPine && el.tplOptSave.checked;
     if (!body) return;
     const list = await getTemplates(activeMode);
     let next;
     if (editingTemplateId) {
-      next = list.map((t) => (t.id === editingTemplateId ? { ...t, name, body, category } : t));
+      next = list.map((t) => (t.id === editingTemplateId
+        ? { ...t, name, body, category, clearAiBefore, autoCapture, autoSaveLocal }
+        : t));
     } else {
-      next = [{ id: `tpl_${createId()}`, name, body, category, pinned: false }, ...list];
+      next = [{
+        id: `tpl_${createId()}`,
+        name,
+        body,
+        category,
+        pinned: false,
+        clearAiBefore,
+        autoCapture,
+        autoSaveLocal,
+      }, ...list];
     }
     await saveTemplates(activeMode, next);
     el.tplEditor.hidden = true;

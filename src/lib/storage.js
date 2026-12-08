@@ -218,6 +218,7 @@ export const DEFAULT_TEMPLATES = {
       name: '完整盤面分析一鍵版',
       category: 'combo',
       pinned: true,
+      clearAiBefore: true,
       body: '請執行完整盤面分析一條龍：1) 先呼叫 clear_ai_drawings 清除舊的 AI 繪圖（不動我原本的繪圖）；2) 讀取 K 線並計算支撐壓力與動能（compute_levels）；3) 使用 draw_batch 畫出最重要的支撐壓力區間與符合結構的多／空盈虧比倉位框；4) 條列給出趨勢方向、進場／停損／停利計畫，以及哪個價位跌破或突破會讓觀點失效。',
     },
     {
@@ -225,6 +226,7 @@ export const DEFAULT_TEMPLATES = {
       name: '開盤前檢查 SOP',
       category: 'combo',
       pinned: false,
+      clearAiBefore: true,
       body: '請執行開盤前檢查 SOP：1) 先呼叫 clear_ai_drawings 清除舊 AI 繪圖；2) 讀取目前 K 線與支撐壓力（compute_levels），標出前日／近期高低點與主要支撐壓力區；3) 用 draw_batch 畫出今日最關鍵的 3 個觀察價位與區間；4) 用條列整理今日開盤作戰地圖（偏多劇本、偏空劇本與觀望條件）。',
     },
     {
@@ -443,6 +445,8 @@ function normalizeTemplate(tpl, mode) {
     category: validCat,
     pinned: Boolean(tpl?.pinned),
     ...(tpl?.autoCapture ? { autoCapture: true } : {}),
+    ...(tpl?.clearAiBefore ? { clearAiBefore: true } : {}),
+    ...(tpl?.autoSaveLocal ? { autoSaveLocal: true } : {}),
   };
 }
 

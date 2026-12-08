@@ -118,6 +118,20 @@
             </select>
           </div>
           <textarea id="cp-tpl-body-input" class="cp-textarea" rows="4" placeholder="輸入要傳給 AI 的完整指令內容…"></textarea>
+          <div id="cp-tpl-opts" class="cp-tpl-opts">
+            <label class="cp-tpl-opt-check">
+              <input type="checkbox" id="cp-tpl-opt-clear" />
+              <span>執行前先清除舊 AI 繪圖</span>
+            </label>
+            <label class="cp-tpl-opt-check">
+              <input type="checkbox" id="cp-tpl-opt-capture" />
+              <span>執行前自動擷取圖表截圖</span>
+            </label>
+            <label class="cp-tpl-opt-check">
+              <input type="checkbox" id="cp-tpl-opt-save" />
+              <span>執行後自動將 AI 繪圖存到本機</span>
+            </label>
+          </div>
           <div class="cp-tpl-editor-btns">
             <button type="button" id="cp-tpl-cancel-btn" class="cp-btn-ghost cp-btn-sm">取消</button>
             <button type="button" id="cp-tpl-save-btn" class="cp-btn-primary cp-btn-sm">儲存範本</button>
@@ -228,6 +242,9 @@
 
       <!-- 錯誤或狀態提示列 -->
       <div id="cp-composer-alert" class="cp-composer-alert" hidden></div>
+
+      <!-- F4：對話中釘選範本快捷列（僅於對話進行中且有釘選項目時顯示） -->
+      <div id="cp-pinned-bar" class="cp-pinned-bar" hidden aria-label="已釘選快捷範本"></div>
 
       <div class="cp-input-row">
         <input type="file" id="cp-file-input" accept="image/*" hidden />
