@@ -86,11 +86,14 @@
         <div class="cp-tpl-toolbar cp-tpl-toolbar-inline">
           <div class="cp-tpl-top-row">
             <div id="cp-tpl-tabs" class="cp-tpl-tabs" role="tablist" aria-label="範本分類">
-              <button type="button" class="cp-tpl-tab active" data-tpl-cat="pinned" role="tab" aria-selected="true">★ 已釘選</button>
-              <button type="button" class="cp-tpl-tab" data-tpl-cat="read" role="tab" aria-selected="false">讀圖</button>
-              <button type="button" class="cp-tpl-tab" data-tpl-cat="draw" role="tab" aria-selected="false">畫圖</button>
-              <button type="button" class="cp-tpl-tab" data-tpl-cat="combo" role="tab" aria-selected="false">組合</button>
-              <button type="button" class="cp-tpl-tab" data-tpl-cat="all" role="tab" aria-selected="false">全部</button>
+              <button type="button" class="cp-tpl-tab active" data-tpl-cat="pinned" data-tpl-mode="both" role="tab" aria-selected="true">★ 已釘選</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="read" data-tpl-mode="copilot" role="tab" aria-selected="false">讀圖</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="draw" data-tpl-mode="copilot" role="tab" aria-selected="false">畫圖</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="combo" data-tpl-mode="copilot" role="tab" aria-selected="false">組合</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="strategy" data-tpl-mode="pine" role="tab" aria-selected="false" hidden>策略</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="indicator" data-tpl-mode="pine" role="tab" aria-selected="false" hidden>指標</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="debug" data-tpl-mode="pine" role="tab" aria-selected="false" hidden>除錯</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="all" data-tpl-mode="both" role="tab" aria-selected="false">全部</button>
             </div>
             <div class="cp-tpl-top-acts">
               <button type="button" id="cp-reset-tpl-btn" class="cp-icon-btn" title="還原內建範本（保留自訂項目）" aria-label="還原內建範本">↺</button>

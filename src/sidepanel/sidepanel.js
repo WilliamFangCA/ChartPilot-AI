@@ -13,6 +13,7 @@ import {
   getPreferences,
   savePreferences,
   TEMPLATE_CATEGORIES,
+  PINE_TEMPLATE_CATEGORIES,
   getTemplates,
   saveTemplates,
   restoreDefaultTemplates,
@@ -1594,18 +1595,39 @@ function startNewChat() {
 }
 
 // ── 8. 內嵌常用範本與歷史紀錄抽屜 ────────────────────────────
+function getCategoryMap(mode = activeMode) {
+  return mode === 'pine' ? PINE_TEMPLATE_CATEGORIES : TEMPLATE_CATEGORIES;
+}
+
 function syncTemplateTabsUi() {
   const isPine = activeMode === 'pine';
-  if (isPine && !['all', 'pinned'].includes(activeTemplateCategory)) {
+  const catMap = getCategoryMap();
+  const validTabs = new Set(['pinned', 'all', ...Object.keys(catMap).filter((k) => k !== 'custom')]);
+  if (!validTabs.has(activeTemplateCategory)) {
     activeTemplateCategory = 'pinned';
   }
-  el.tplCategorySelect.hidden = isPine;
+
+  // 動態同步上方「新增範本」分類下拉選單
+  if (el.tplCategorySelect) {
+    el.tplCategorySelect.hidden = false;
+    const prevVal = el.tplCategorySelect.value;
+    const desiredKeys = Object.keys(catMap);
+    const curKeys = Array.from(el.tplCategorySelect.options).map((o) => o.value);
+    if (desiredKeys.join(',') !== curKeys.join(',')) {
+      el.tplCategorySelect.innerHTML = desiredKeys
+        .map((k) => `<option value="${k}">${escapeHtml(catMap[k])}</option>`)
+        .join('');
+    }
+    el.tplCategorySelect.value = catMap[prevVal] ? prevVal : 'custom';
+  }
+
   if (el.tplOpts) {
     el.tplOpts.hidden = isPine;
   }
   for (const btn of el.tplTabs.querySelectorAll('.cp-tpl-tab')) {
     const cat = btn.dataset.tplCat;
-    btn.hidden = isPine && !['all', 'pinned'].includes(cat);
+    const tabMode = btn.dataset.tplMode || 'both';
+    btn.hidden = tabMode !== 'both' && tabMode !== activeMode;
     const isActive = cat === activeTemplateCategory;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-selected', String(isActive));
@@ -1695,6 +1717,7 @@ async function renderTemplatesList() {
   const list = await getTemplates(activeMode);
   const query = templateSearchQuery.trim().toLowerCase();
   const isPine = activeMode === 'pine';
+  const catMap = getCategoryMap();
 
   const filtered = list.filter((tpl) => {
     if (activeTemplateCategory === 'pinned') {
@@ -1703,7 +1726,7 @@ async function renderTemplatesList() {
       if (tpl.category !== activeTemplateCategory) return false;
     }
     if (!query) return true;
-    const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '';
+    const catLabel = catMap[tpl.category] || '';
     return (
       tpl.name.toLowerCase().includes(query) ||
       tpl.body.toLowerCase().includes(query) ||
@@ -1734,15 +1757,11 @@ async function renderTemplatesList() {
     // 原地編輯模式：直接在該張卡片位置展開編輯輸入框
     if (editingTemplateId === tpl.id) {
       item.classList.remove('cp-tpl-card');
-      const curCat = TEMPLATE_CATEGORIES[tpl.category] ? tpl.category : 'custom';
-      const catSelectHtml = !isPine
-        ? `<select class="cp-input cp-tpl-cat-select" data-ie-cat aria-label="範本分類">
-             <option value="read" ${curCat === 'read' ? 'selected' : ''}>讀圖</option>
-             <option value="draw" ${curCat === 'draw' ? 'selected' : ''}>畫圖</option>
-             <option value="combo" ${curCat === 'combo' ? 'selected' : ''}>組合</option>
-             <option value="custom" ${curCat === 'custom' ? 'selected' : ''}>自訂</option>
-           </select>`
-        : '';
+      const curCat = catMap[tpl.category] ? tpl.category : 'custom';
+      const catOptionsHtml = Object.entries(catMap)
+        .map(([k, label]) => `<option value="${k}" ${curCat === k ? 'selected' : ''}>${escapeHtml(label)}</option>`)
+        .join('');
+      const catSelectHtml = `<select class="cp-input cp-tpl-cat-select" data-ie-cat aria-label="範本分類">${catOptionsHtml}</select>`;
       const optsHtml = !isPine
         ? `<div class="cp-tpl-opts">
              <label class="cp-tpl-opt-check">
@@ -1782,9 +1801,7 @@ async function renderTemplatesList() {
         const body = item.querySelector('[data-ie-body]').value.trim();
         if (!body) return;
         const catEl = item.querySelector('[data-ie-cat]');
-        const category = isPine
-          ? 'custom'
-          : (catEl && TEMPLATE_CATEGORIES[catEl.value] ? catEl.value : 'custom');
+        const category = catEl && catMap[catEl.value] ? catEl.value : 'custom';
         const clearAiBefore = !isPine && Boolean(item.querySelector('[data-ie-clear]')?.checked);
         const autoCapture = !isPine && Boolean(item.querySelector('[data-ie-capture]')?.checked);
         const autoSaveLocal = !isPine && Boolean(item.querySelector('[data-ie-save]')?.checked);
@@ -1804,8 +1821,8 @@ async function renderTemplatesList() {
       continue;
     }
 
-    const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '自訂';
-    const badgeHtml = !isPine ? `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>` : '';
+    const catLabel = catMap[tpl.category] || '自訂';
+    const badgeHtml = `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>`;
     const optBadges = !isPine
       ? [
           tpl.clearAiBefore ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行前先清除舊 AI 繪圖">🧹 清舊圖</span>' : '',
@@ -2388,8 +2405,10 @@ function bindEvents() {
     const hadInlineEdit = Boolean(editingTemplateId);
     editingTemplateId = null;
     if (hadInlineEdit) void renderTemplatesList();
+    syncTemplateTabsUi();
+    const catMap = getCategoryMap();
     el.tplNameInput.value = '';
-    el.tplCategorySelect.value = ['read', 'draw', 'combo'].includes(activeTemplateCategory)
+    el.tplCategorySelect.value = catMap[activeTemplateCategory] && activeTemplateCategory !== 'custom'
       ? activeTemplateCategory
       : 'custom';
     el.tplBodyInput.value = el.promptInput.value.trim();
@@ -2404,9 +2423,8 @@ function bindEvents() {
     const name = el.tplNameInput.value.trim() || '自訂指令範本';
     const body = el.tplBodyInput.value.trim();
     const isPine = activeMode === 'pine';
-    const category = isPine
-      ? 'custom'
-      : (TEMPLATE_CATEGORIES[el.tplCategorySelect.value] ? el.tplCategorySelect.value : 'custom');
+    const catMap = getCategoryMap();
+    const category = catMap[el.tplCategorySelect.value] ? el.tplCategorySelect.value : 'custom';
     const clearAiBefore = !isPine && el.tplOptClear.checked;
     const autoCapture = !isPine && el.tplOptCapture.checked;
     const autoSaveLocal = !isPine && el.tplOptSave.checked;

@@ -12,6 +12,7 @@ export const STORAGE_KEYS = {
   TEMPLATES_COPILOT: 'cp_templates_copilot',
   TEMPLATES_COPILOT_VER: 'cp_templates_copilot_ver',
   TEMPLATES_PINE: 'cp_templates_pine',
+  TEMPLATES_PINE_VER: 'cp_templates_pine_ver',
   LOCAL_DRAWINGS: 'cp_local_drawings',
 };
 
@@ -98,7 +99,15 @@ export const TEMPLATE_CATEGORIES = {
   custom: '自訂',
 };
 
+export const PINE_TEMPLATE_CATEGORIES = {
+  strategy: '策略',
+  indicator: '指標',
+  debug: '除錯',
+  custom: '自訂',
+};
+
 const CURRENT_COPILOT_TEMPLATES_VER = 2;
+const CURRENT_PINE_TEMPLATES_VER = 2;
 const LEGACY_COPILOT_TEMPLATE_IDS = new Set([
   'tpl-full-plan',
   'tpl-sr-zones',
@@ -259,27 +268,99 @@ export const DEFAULT_TEMPLATES = {
     },
   ],
   pine: [
+    // ── 策略類（strategy）─────────────────────────────────────
     {
       id: 'tpl-pine-ema',
       name: '雙均線趨勢策略 (含 ATR 停損)',
+      category: 'strategy',
       pinned: true,
-      body: '請幫我用 Pine Script v6 寫一個雙 EMA（預設 9 與 21）交叉策略：包含趨勢過濾（200 EMA）、基於 ATR 的動態停損與停利倍數輸入參數、只用已收盤 K 棒確認訊號不重繪，並在圖表上畫出進出場標記與均線。',
+      body: '請幫我用 Pine Script v6 寫一個雙 EMA（預設 9 與 21）交叉策略（strategy）：包含趨勢過濾（200 EMA）、基於 ATR 的動態停損與停利倍數輸入參數、只用已收盤 K 棒確認訊號不重繪，並在圖表上畫出進出場標記與均線，附帶 alertcondition 快訊。',
     },
+    {
+      id: 'tpl-pine-p1-supertrend',
+      name: '超級趨勢＋EMA 趨勢過濾策略',
+      category: 'strategy',
+      pinned: true,
+      body: '請用 Pine Script v6 撰寫「超級趨勢＋EMA 200 趨勢過濾」策略（strategy）：價格站上 EMA 200 且 SuperTrend 翻多時做多、跌破 EMA 200 且 SuperTrend 翻空時做空；支援自訂 ATR 週期／乘數、EMA 長度與 ATR 移動停損開關，只以收盤 K 棒確認訊號不重繪，在圖表繪製 SuperTrend 趨勢線、EMA 200 與進出場標記，並附 alertcondition。',
+    },
+    {
+      id: 'tpl-pine-p2-donchian',
+      name: '唐奇安海龜突破策略',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫經典「唐奇安通道海龜突破策略」（strategy）：突破過去 N 根（預設 20）最高價做多、跌破過去 M 根（預設 10）最低價平多（空方對稱），加入 ATR(14) 追蹤停損與單筆風險百分比倉位設定，嚴格收盤確認不重繪，在圖表畫出上下軌通道與進出場標記，並附 alertcondition。',
+    },
+    {
+      id: 'tpl-pine-p3-squeeze',
+      name: '布林擠壓動能突破策略 (TTM Squeeze)',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「布林擠壓動能突破（TTM Squeeze）」策略（strategy）：偵測布林通道（20, 2.0）縮進肯特納通道（20, 1.5）形成擠壓蓄能，待擠壓釋放（Squeeze Off）且線性回歸動能柱轉正做多、轉負做空；含 ATR 停損／固定盈虧比停利參數，收盤確認不重繪，並繪製擠壓狀態標記與進出場線。',
+    },
+    {
+      id: 'tpl-pine-p4-smc-fvg',
+      name: 'SMC 結構突破＋FVG 回踩策略',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「SMC BOS 結構突破＋未回補 FVG 回踩」策略（strategy）：先以 Swing 高低點確認多頭／空頭結構突破（BOS），自動以 box 標記有效三根 K 棒形成的公允價值缺口（FVG）；當價格回踩 FVG 區間並收盤確認時順勢進場，停損置於結構前低／前高、停利依自訂盈虧比（預設 1:2），嚴格不重繪並附 alertcondition。',
+    },
+    {
+      id: 'tpl-pine-p6-vwap',
+      name: 'VWAP 機構回踩策略 (含成交量過濾)',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「VWAP 機構回踩＋量能過濾」日內策略（strategy）：以當日 VWAP 區分多空，價格位於 VWAP 上方回踩觸及 VWAP 附近且收出反轉陽線、同時成交量大於均量（預設 1.2 倍）時做多（空方對稱）；含 ATR 停損、盈虧比停利與可選收盤前平倉時段，收盤確認不重繪並畫出 VWAP 與訊號標記。',
+    },
+    {
+      id: 'tpl-pine-p7-macd',
+      name: 'MACD 零軸上金叉＋量能確認策略',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「MACD 零軸上金叉＋量能確認」波段策略（strategy）：僅在 MACD 快慢線位於零軸上方發生金叉、且當根成交量高於 N 日均量時進場做多（零軸下死叉做空可開關）；支援兩段分批停利（先平一半、剩餘改移動停損）與 ATR 保護停損，收盤確認不重繪並附 alertcondition。',
+    },
+    {
+      id: 'tpl-pine-p8-rsi-div',
+      name: 'RSI 頂底背離反轉策略',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「RSI 頂底背離反轉」策略（strategy）：使用 ta.pivotlow / ta.pivothigh 自動偵測價格創新低但 RSI(14) 未創新低（底背離）做多、價格創新高但 RSI 未創新高（頂背離）做空；加入背離確認延遲避免重繪、前低／前高結構停損與固定盈虧比停利，並在圖表畫出背離標記與進出點。',
+    },
+    {
+      id: 'tpl-pine-p10-mtf',
+      name: '多時框趨勢共振策略 (MTF EMA + RSI)',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「多時框趨勢共振」策略（strategy）：使用無重繪寫法 request.security(..., [1], lookahead=barmerge.lookahead_off) 讀取自訂大時框（預設 4H 或 D）EMA 50/200 決定大方向，僅在順大勢時於當前時框 RSI 回檔超賣轉強（多方）或超買轉弱（空方）進場；含 ATR 停損停利參數、狀態資訊表格與 alertcondition。',
+    },
+    {
+      id: 'tpl-pine-p12-grid-dca',
+      name: 'ATR 分批金字塔加碼策略 (DCA Grid)',
+      category: 'strategy',
+      pinned: false,
+      body: '請用 Pine Script v6 撰寫「順勢 ATR 分批加碼（Pyramiding / DCA）」策略（strategy，pyramiding=3）：在價格站上 EMA 200 的多頭格局下首次進場，若逆向回檔每達 1x ATR 自動加碼一次（最多 3 層，可自訂層數與間距），統一以持倉平均成本價計算整體停損與目標止盈（或追蹤止損），不重繪並在圖表繪製均價線與止盈止損線。',
+    },
+
+    // ── 指標類（indicator）────────────────────────────────────
     {
       id: 'tpl-pine-bb-rsi',
       name: '布林通道 + RSI 均值回歸指標',
+      category: 'indicator',
       pinned: false,
       body: '請用 Pine Script v6 撰寫一個結合布林通道與 RSI 超買超賣的均值回歸指標（indicator），當價格觸及下軌且 RSI < 30 標示做多訊號、觸及上軌且 RSI > 70 標示做空訊號，並附帶 alertcondition 快訊條件。',
     },
+
+    // ── 除錯類（debug）────────────────────────────────────────
     {
       id: 'tpl-pine-audit',
       name: '檢查目前腳本是否重繪 (Repaint)',
+      category: 'debug',
       pinned: false,
       body: '請讀取我目前在 Pine 編輯器打開的腳本，幫我做完整程式碼健檢：檢查是否有未來函數、request.security 重繪風險或邏輯漏洞，指出具體行號與改進建議（先不要直接覆寫）。',
     },
     {
       id: 'tpl-pine-fix',
       name: '修復編輯器內的編譯錯誤',
+      category: 'debug',
       pinned: true,
       body: '請讀取我目前 Pine 編輯器裡的腳本與所有編譯錯誤標記，幫我修復所有紅字錯誤，保持原本的交易邏輯不變，並確認通過編譯檢查。',
     },
@@ -435,9 +516,8 @@ export async function savePreferences(patch) {
 }
 
 function normalizeTemplate(tpl, mode) {
-  const validCat = mode === 'pine'
-    ? 'custom'
-    : (TEMPLATE_CATEGORIES[tpl?.category] ? tpl.category : 'custom');
+  const catMap = mode === 'pine' ? PINE_TEMPLATE_CATEGORIES : TEMPLATE_CATEGORIES;
+  const validCat = catMap[tpl?.category] ? tpl.category : 'custom';
   return {
     id: String(tpl?.id || ''),
     name: String(tpl?.name || '未命名範本'),
@@ -452,30 +532,41 @@ function normalizeTemplate(tpl, mode) {
 
 export async function getTemplates(mode) {
   const isPine = mode === 'pine';
+  const targetMode = isPine ? 'pine' : 'copilot';
   const key = isPine ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
-  const keysToRead = isPine ? [key] : [key, STORAGE_KEYS.TEMPLATES_COPILOT_VER];
-  const data = await chrome.storage.local.get(keysToRead);
+  const verKey = isPine ? STORAGE_KEYS.TEMPLATES_PINE_VER : STORAGE_KEYS.TEMPLATES_COPILOT_VER;
+  const targetVer = isPine ? CURRENT_PINE_TEMPLATES_VER : CURRENT_COPILOT_TEMPLATES_VER;
+  const data = await chrome.storage.local.get([key, verKey]);
   const rawList = data?.[key];
-
-  if (isPine) {
-    if (Array.isArray(rawList) && rawList.length > 0) {
-      return rawList.map((t) => normalizeTemplate(t, 'pine'));
-    }
-    return DEFAULT_TEMPLATES.pine.map((t) => normalizeTemplate(t, 'pine'));
-  }
-
-  const savedVer = Number(data?.[STORAGE_KEYS.TEMPLATES_COPILOT_VER] || 0);
-  const defaults = DEFAULT_TEMPLATES.copilot.map((t) => normalizeTemplate(t, 'copilot'));
+  const savedVer = Number(data?.[verKey] || 0);
+  const defaults = DEFAULT_TEMPLATES[targetMode].map((t) => normalizeTemplate(t, targetMode));
 
   if (!Array.isArray(rawList) || rawList.length === 0) {
-    if (savedVer < CURRENT_COPILOT_TEMPLATES_VER) {
-      await chrome.storage.local.set({ [STORAGE_KEYS.TEMPLATES_COPILOT_VER]: CURRENT_COPILOT_TEMPLATES_VER });
+    if (savedVer < targetVer) {
+      await chrome.storage.local.set({ [verKey]: targetVer });
     }
     return defaults;
   }
 
-  // 舊版升級一次性遷移：保留使用者自訂範本並補齊新版內建範本
-  if (savedVer < CURRENT_COPILOT_TEMPLATES_VER) {
+  // 舊版升級一次性遷移：保留使用者自訂範本並補齊新版內建範本與分類
+  if (savedVer < targetVer) {
+    if (isPine) {
+      const defaultById = new Map(defaults.map((t) => [t.id, t]));
+      const upgradedExisting = rawList
+        .filter((t) => t)
+        .map((t) => {
+          const def = defaultById.get(t.id);
+          return normalizeTemplate(def ? { ...t, category: t.category || def.category } : t, 'pine');
+        });
+      const existingIds = new Set(upgradedExisting.map((t) => t.id));
+      const merged = [
+        ...upgradedExisting,
+        ...defaults.filter((t) => !existingIds.has(t.id)),
+      ].slice(0, 60);
+      await chrome.storage.local.set({ [key]: merged, [verKey]: targetVer });
+      return merged;
+    }
+
     const customExisting = rawList
       .filter((t) => t && !LEGACY_COPILOT_TEMPLATE_IDS.has(t.id))
       .map((t) => normalizeTemplate(t, 'copilot'));
@@ -484,25 +575,24 @@ export async function getTemplates(mode) {
       ...customExisting,
       ...defaults.filter((t) => !existingIds.has(t.id)),
     ].slice(0, 60);
-    await chrome.storage.local.set({
-      [key]: merged,
-      [STORAGE_KEYS.TEMPLATES_COPILOT_VER]: CURRENT_COPILOT_TEMPLATES_VER,
-    });
+    await chrome.storage.local.set({ [key]: merged, [verKey]: targetVer });
     return merged;
   }
 
-  return rawList.map((t) => normalizeTemplate(t, 'copilot'));
+  return rawList.map((t) => normalizeTemplate(t, targetMode));
 }
 
 export async function saveTemplates(mode, list) {
   const isPine = mode === 'pine';
+  const targetMode = isPine ? 'pine' : 'copilot';
   const key = isPine ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
-  const normalized = list.slice(0, 60).map((t) => normalizeTemplate(t, isPine ? 'pine' : 'copilot'));
-  const payload = { [key]: normalized };
-  if (!isPine) {
-    payload[STORAGE_KEYS.TEMPLATES_COPILOT_VER] = CURRENT_COPILOT_TEMPLATES_VER;
-  }
-  await chrome.storage.local.set(payload);
+  const verKey = isPine ? STORAGE_KEYS.TEMPLATES_PINE_VER : STORAGE_KEYS.TEMPLATES_COPILOT_VER;
+  const targetVer = isPine ? CURRENT_PINE_TEMPLATES_VER : CURRENT_COPILOT_TEMPLATES_VER;
+  const normalized = list.slice(0, 60).map((t) => normalizeTemplate(t, targetMode));
+  await chrome.storage.local.set({
+    [key]: normalized,
+    [verKey]: targetVer,
+  });
 }
 
 export async function restoreDefaultTemplates(mode) {
