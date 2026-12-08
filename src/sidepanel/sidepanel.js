@@ -1077,7 +1077,7 @@ async function handleOnboardingFinish() {
 async function handleOnboardingSkip() {
   const patch = { onboardingDone: true };
   if (obDraft) {
-    const { userName, userAvatar } = resolveOnboardingIdentity(obDraft, true);
+    const { userName, userAvatar } = resolveOnboardingIdentity(obDraft, false);
     patch.userName = userName;
     patch.chatFontSize = obDraft.chatFontSize;
     patch.uiFontSize = obDraft.uiFontSize;
