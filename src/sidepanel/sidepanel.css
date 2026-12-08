@@ -1834,6 +1834,35 @@ body {
   white-space: nowrap;
 }
 
+.cp-tpl-title-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  color: var(--cp-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.cp-tpl-title-btn:hover {
+  opacity: 0.8;
+}
+
+.cp-icon-btn-danger:hover {
+  color: var(--cp-danger, #ef4444) !important;
+}
+
+.cp-tpl-inline-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0;
+}
+
 .cp-tpl-badge {
   flex-shrink: 0;
   font-size: calc(var(--cp-ui-font-size, 12px) - 2px);

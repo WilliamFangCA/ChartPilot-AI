@@ -1671,6 +1671,80 @@ async function renderTemplatesList() {
     const item = document.createElement('div');
     item.className = 'cp-drawer-item cp-tpl-card';
     item.dataset.tplId = tpl.id;
+
+    // 原地編輯模式：直接在該張卡片位置展開編輯輸入框
+    if (editingTemplateId === tpl.id) {
+      item.classList.remove('cp-tpl-card');
+      const curCat = TEMPLATE_CATEGORIES[tpl.category] ? tpl.category : 'custom';
+      const catSelectHtml = !isPine
+        ? `<select class="cp-input cp-tpl-cat-select" data-ie-cat aria-label="範本分類">
+             <option value="read" ${curCat === 'read' ? 'selected' : ''}>讀圖</option>
+             <option value="draw" ${curCat === 'draw' ? 'selected' : ''}>畫圖</option>
+             <option value="combo" ${curCat === 'combo' ? 'selected' : ''}>組合</option>
+             <option value="custom" ${curCat === 'custom' ? 'selected' : ''}>自訂</option>
+           </select>`
+        : '';
+      const optsHtml = !isPine
+        ? `<div class="cp-tpl-opts">
+             <label class="cp-tpl-opt-check">
+               <input type="checkbox" data-ie-clear ${tpl.clearAiBefore ? 'checked' : ''} />
+               <span>執行前先清除舊 AI 繪圖</span>
+             </label>
+             <label class="cp-tpl-opt-check">
+               <input type="checkbox" data-ie-capture ${tpl.autoCapture ? 'checked' : ''} />
+               <span>執行前自動擷取圖表截圖</span>
+             </label>
+             <label class="cp-tpl-opt-check">
+               <input type="checkbox" data-ie-save ${tpl.autoSaveLocal ? 'checked' : ''} />
+               <span>執行後自動將 AI 繪圖存到本機</span>
+             </label>
+           </div>`
+        : '';
+      item.innerHTML = `
+        <div class="cp-tpl-inline-edit">
+          <div class="cp-tpl-editor-row">
+            <input type="text" class="cp-input" data-ie-name value="${escapeHtml(tpl.name)}" placeholder="範本標題" />
+            ${catSelectHtml}
+          </div>
+          <textarea class="cp-textarea" rows="4" data-ie-body placeholder="輸入要傳給 AI 的完整指令內容…">${escapeHtml(tpl.body)}</textarea>
+          ${optsHtml}
+          <div class="cp-tpl-editor-btns">
+            <button type="button" class="cp-btn-ghost cp-btn-sm" data-ie-cancel>取消</button>
+            <button type="button" class="cp-btn-primary cp-btn-sm" data-ie-submit>儲存變更</button>
+          </div>
+        </div>
+      `;
+      item.querySelector('[data-ie-cancel]').addEventListener('click', () => {
+        editingTemplateId = null;
+        void renderTemplatesList();
+      });
+      item.querySelector('[data-ie-submit]').addEventListener('click', async () => {
+        const name = item.querySelector('[data-ie-name]').value.trim() || '自訂指令範本';
+        const body = item.querySelector('[data-ie-body]').value.trim();
+        if (!body) return;
+        const catEl = item.querySelector('[data-ie-cat]');
+        const category = isPine
+          ? 'custom'
+          : (catEl && TEMPLATE_CATEGORIES[catEl.value] ? catEl.value : 'custom');
+        const clearAiBefore = !isPine && Boolean(item.querySelector('[data-ie-clear]')?.checked);
+        const autoCapture = !isPine && Boolean(item.querySelector('[data-ie-capture]')?.checked);
+        const autoSaveLocal = !isPine && Boolean(item.querySelector('[data-ie-save]')?.checked);
+        const next = list.map((t) => (t.id === tpl.id
+          ? { ...t, name, body, category, clearAiBefore, autoCapture, autoSaveLocal }
+          : t));
+        editingTemplateId = null;
+        await saveTemplates(activeMode, next);
+        await renderTemplatesList();
+      });
+      el.tplList.appendChild(item);
+      requestAnimationFrame(() => {
+        item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        const nameInput = item.querySelector('[data-ie-name]');
+        if (nameInput) nameInput.focus();
+      });
+      continue;
+    }
+
     const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '自訂';
     const badgeHtml = !isPine ? `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>` : '';
     const optBadges = !isPine
@@ -1692,18 +1766,31 @@ async function renderTemplatesList() {
         <div class="cp-drawer-item-top">
           <div class="cp-drawer-item-heading">
             <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
-            <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
-            ${badgeHtml}${optBadges}
+            <button type="button" class="cp-drawer-item-title cp-tpl-title-btn" data-run-tpl="${tpl.id}" title="點擊直接執行">${escapeHtml(tpl.name)}</button>
           </div>
           <div class="cp-drawer-item-acts">
-            <button type="button" class="cp-btn-primary cp-btn-sm" data-run-tpl="${tpl.id}">執行</button>
-            <button type="button" class="cp-btn-ghost cp-btn-sm" data-fill-tpl="${tpl.id}" title="填入輸入框微調後再送出">填入</button>
-            <button type="button" class="cp-btn-ghost cp-btn-sm" data-edit-tpl="${tpl.id}">編輯</button>
-            <button type="button" class="cp-icon-btn" data-del-tpl="${tpl.id}" title="刪除">🗑</button>
+            ${badgeHtml}${optBadges}
+            <button type="button" class="cp-icon-btn" data-fill-tpl="${tpl.id}" title="填入輸入框微調" aria-label="填入輸入框微調">
+              <svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true">
+                <path d="M12 3v11m0 0l-4-4m4 4l4-4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <button type="button" class="cp-icon-btn" data-edit-tpl="${tpl.id}" title="編輯範本" aria-label="編輯範本">
+              <svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
             <button type="button" class="cp-icon-btn" data-dup-tpl="${tpl.id}" title="複製範本" aria-label="複製範本">
               <svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true">
                 <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/>
                 <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </button>
+            <button type="button" class="cp-icon-btn cp-icon-btn-danger" data-del-tpl="${tpl.id}" title="刪除範本" aria-label="刪除範本">
+              <svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true">
+                <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6h14z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </button>
           </div>
@@ -1774,19 +1861,9 @@ async function renderTemplatesList() {
       fillTemplateIntoInput(tpl);
     });
     item.querySelector(`[data-edit-tpl="${tpl.id}"]`).addEventListener('click', () => {
+      el.tplEditor.hidden = true;
       editingTemplateId = tpl.id;
-      el.tplNameInput.value = tpl.name;
-      el.tplCategorySelect.value = TEMPLATE_CATEGORIES[tpl.category] ? tpl.category : 'custom';
-      el.tplBodyInput.value = tpl.body;
-      el.tplOptClear.checked = Boolean(tpl.clearAiBefore);
-      el.tplOptCapture.checked = Boolean(tpl.autoCapture);
-      el.tplOptSave.checked = Boolean(tpl.autoSaveLocal);
-      el.tplEditor.hidden = false;
-    });
-    item.querySelector(`[data-del-tpl="${tpl.id}"]`).addEventListener('click', async () => {
-      const next = list.filter((x) => x.id !== tpl.id);
-      await saveTemplates(activeMode, next);
-      await renderTemplatesList();
+      void renderTemplatesList();
     });
     item.querySelector(`[data-dup-tpl="${tpl.id}"]`).addEventListener('click', async () => {
       const copy = {
@@ -1797,18 +1874,15 @@ async function renderTemplatesList() {
       const idx = list.findIndex((x) => x.id === tpl.id);
       const next = [...list];
       next.splice(idx + 1, 0, copy);
+      el.tplEditor.hidden = true;
+      editingTemplateId = copy.id;
       await saveTemplates(activeMode, next);
       await renderTemplatesList();
-      editingTemplateId = copy.id;
-      el.tplNameInput.value = copy.name;
-      el.tplCategorySelect.value = TEMPLATE_CATEGORIES[copy.category] ? copy.category : 'custom';
-      el.tplBodyInput.value = copy.body;
-      el.tplOptClear.checked = Boolean(copy.clearAiBefore);
-      el.tplOptCapture.checked = Boolean(copy.autoCapture);
-      el.tplOptSave.checked = Boolean(copy.autoSaveLocal);
-      el.tplEditor.hidden = false;
-      el.tplNameInput.focus();
-      el.tplNameInput.select();
+    });
+    item.querySelector(`[data-del-tpl="${tpl.id}"]`).addEventListener('click', async () => {
+      const next = list.filter((x) => x.id !== tpl.id);
+      await saveTemplates(activeMode, next);
+      await renderTemplatesList();
     });
     el.tplList.appendChild(item);
   }
@@ -2222,7 +2296,9 @@ function bindEvents() {
     showDrawToast('✓ 已還原內建預設範本（已保留自訂項目）', 'ok');
   });
   el.addTplBtn.addEventListener('click', () => {
+    const hadInlineEdit = Boolean(editingTemplateId);
     editingTemplateId = null;
+    if (hadInlineEdit) void renderTemplatesList();
     el.tplNameInput.value = '';
     el.tplCategorySelect.value = ['read', 'draw', 'combo'].includes(activeTemplateCategory)
       ? activeTemplateCategory
