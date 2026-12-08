@@ -103,7 +103,7 @@ let attachedImage = null;
 let attachedText = null;
 let transcriptMode = false;
 let editingTemplateId = null;
-let activeTemplateCategory = 'all';
+let activeTemplateCategory = 'pinned';
 let templateSearchQuery = '';
 let currentWindowId = null;
 
@@ -130,7 +130,6 @@ const el = {
   iconSun: document.getElementById('cp-icon-sun'),
   iconMoon: document.getElementById('cp-icon-moon'),
   openSettingsBtn: document.getElementById('cp-open-settings-btn'),
-  templatesBtn: document.getElementById('cp-templates-btn'),
   historyBtn: document.getElementById('cp-history-btn'),
   newChatBtn: document.getElementById('cp-new-chat-btn'),
 
@@ -141,9 +140,6 @@ const el = {
   welcome: document.getElementById('cp-welcome'),
   setupCallout: document.getElementById('cp-setup-callout'),
   calloutOpenApi: document.getElementById('cp-callout-open-api'),
-  welcomeTitle: document.getElementById('cp-welcome-title'),
-  welcomeSub: document.getElementById('cp-welcome-sub'),
-  starters: document.getElementById('cp-starters'),
   messages: document.getElementById('cp-messages'),
 
   confirmCard: document.getElementById('cp-confirm-card'),
@@ -258,10 +254,9 @@ const el = {
   obLaterBtn: document.getElementById('cp-ob-later-btn'),
   obFinishBtn: document.getElementById('cp-ob-finish-btn'),
 
-  // 抽屜：範本與歷史
-  templatesDrawer: document.getElementById('cp-templates-drawer'),
+  // 內嵌範本與歷史抽屜
+  settingsVersion: document.getElementById('cp-settings-version'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
-  closeTplBtn: document.getElementById('cp-close-tpl-btn'),
   tplTabs: document.getElementById('cp-tpl-tabs'),
   tplSearchInput: document.getElementById('cp-tpl-search-input'),
   tplSearchClear: document.getElementById('cp-tpl-search-clear'),
@@ -1033,7 +1028,7 @@ async function handleOnboardingSkip() {
   el.obModal.hidden = true;
 }
 
-// ── 4. 模式切換與歡迎畫面 ────────────────────────────────────
+// ── 4. 模式切換與新對話範本首頁 ──────────────────────────────
 function renderWelcomeAndMode() {
   const isPine = activeMode === 'pine';
   el.tabCopilot.classList.toggle('active', !isPine);
@@ -1047,35 +1042,13 @@ function renderWelcomeAndMode() {
     setTranscriptMode(false);
   }
 
-  const nick = (prefs.userName || '').trim();
-  const greetPrefix = nick ? `嗨，${nick}！` : '';
-  el.welcomeTitle.textContent = isPine
-    ? `${greetPrefix}用一句話打造可執行的 Pine Script v6`
-    : `${greetPrefix}用自然語言操控您的圖表`;
-  el.welcomeSub.textContent = isPine
-    ? '撰寫策略與指標、檢查重繪風險、自動通過編譯驗證並一鍵載入編輯器。'
-    : '毫秒級讀取 K 線與指標、計算關鍵支撐壓力並直接秒畫上 TradingView 圖表。';
-
   el.promptInput.placeholder = transcriptMode
     ? '貼上 YouTube 交易影片逐字稿（或輸入補充條件）…'
     : isPine
       ? '描述想寫或修改的 Pine Script v6 策略／指標…'
       : '詢問盤面或下達畫線指令，例如：「標出支撐壓力區並畫做多規劃」…';
 
-  el.starters.innerHTML = '';
-  for (const item of STARTERS[isPine ? 'pine' : 'copilot']) {
-    const card = document.createElement('button');
-    card.type = 'button';
-    card.className = 'cp-starter-card';
-    card.innerHTML = `
-      <span class="cp-starter-tag">${escapeHtml(item.tag)}</span>
-      <span class="cp-starter-text">${escapeHtml(item.prompt)}</span>
-    `;
-    card.addEventListener('click', () => {
-      void sendUserMessage(item.prompt);
-    });
-    el.starters.appendChild(card);
-  }
+  void renderTemplatesList();
 }
 
 function setTranscriptMode(on) {
@@ -1524,16 +1497,23 @@ function startNewChat() {
   llmHistory = [];
   attachedImage = null;
   attachedText = null;
+  editingTemplateId = null;
+  activeTemplateCategory = 'pinned';
+  templateSearchQuery = '';
+  el.tplEditor.hidden = true;
+  el.tplSearchInput.value = '';
+  el.tplSearchClear.hidden = true;
   showComposerAlert('');
   renderAttachmentBar();
   renderMessages();
+  void renderTemplatesList();
 }
 
-// ── 8. 常用範本抽屜與歷史紀錄抽屜 ────────────────────────────
+// ── 8. 內嵌常用範本與歷史紀錄抽屜 ────────────────────────────
 function syncTemplateTabsUi() {
   const isPine = activeMode === 'pine';
   if (isPine && !['all', 'pinned'].includes(activeTemplateCategory)) {
-    activeTemplateCategory = 'all';
+    activeTemplateCategory = 'pinned';
   }
   el.tplCategorySelect.hidden = isPine;
   for (const btn of el.tplTabs.querySelectorAll('.cp-tpl-tab')) {
@@ -1546,7 +1526,7 @@ function syncTemplateTabsUi() {
 }
 
 async function executeTemplate(tpl) {
-  el.templatesDrawer.hidden = true;
+  el.tplEditor.hidden = true;
   if (tpl.autoCapture && activeMode === 'copilot') {
     showComposerAlert('');
     const res = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' });
@@ -1559,17 +1539,6 @@ async function executeTemplate(tpl) {
     return;
   }
   await sendUserMessage(tpl.body);
-}
-
-async function openTemplatesDrawer() {
-  el.tplEditor.hidden = true;
-  editingTemplateId = null;
-  templateSearchQuery = '';
-  el.tplSearchInput.value = '';
-  el.tplSearchClear.hidden = true;
-  syncTemplateTabsUi();
-  await renderTemplatesList();
-  el.templatesDrawer.hidden = false;
 }
 
 async function renderTemplatesList() {
@@ -2003,8 +1972,6 @@ function bindEvents() {
 
   // 新對話、範本、歷史紀錄
   el.newChatBtn.addEventListener('click', startNewChat);
-  el.templatesBtn.addEventListener('click', () => void openTemplatesDrawer());
-  el.closeTplBtn.addEventListener('click', () => { el.templatesDrawer.hidden = true; });
   el.tplTabs.addEventListener('click', (e) => {
     const btn = e.target.closest('.cp-tpl-tab');
     if (!btn) return;
@@ -2282,6 +2249,10 @@ async function init() {
   applyAccentColorToDom(prefs.accentColor);
   applyProfileToUi();
   updateHeaderApiStatus();
+  if (el.settingsVersion) {
+    const ver = chrome.runtime.getManifest?.()?.version || '1.5.0';
+    el.settingsVersion.textContent = `v${ver}`;
+  }
   bindEvents();
   updateSendButtonState();
 

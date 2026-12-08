@@ -301,8 +301,8 @@ body {
 .cp-welcome {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin: auto 0;
+  gap: 10px;
+  margin: 0;
 }
 
 .cp-setup-callout {
@@ -1253,6 +1253,23 @@ body {
   font-weight: 700;
 }
 
+.cp-modal-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-version-badge {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+  font-weight: 600;
+  color: var(--cp-text-secondary);
+  background: var(--cp-bg);
+  border: 1px solid var(--cp-border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  line-height: 1.4;
+}
+
 .cp-modal-body {
   padding: 14px;
   overflow-y: auto;
@@ -1498,6 +1515,31 @@ body {
   padding: 9px 12px 8px;
   background: var(--cp-surface);
   border-bottom: 1px solid var(--cp-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-tpl-toolbar-inline {
+  padding: 0;
+  background: transparent;
+  border-bottom: none;
+}
+
+.cp-tpl-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-tpl-editor-inline {
+  border: 1px solid var(--cp-border);
+  border-radius: 8px;
+}
+
+.cp-tpl-inline-list {
   display: flex;
   flex-direction: column;
   gap: 8px;

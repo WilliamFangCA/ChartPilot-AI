@@ -260,21 +260,25 @@ export const DEFAULT_TEMPLATES = {
     {
       id: 'tpl-pine-ema',
       name: '雙均線趨勢策略 (含 ATR 停損)',
+      pinned: true,
       body: '請幫我用 Pine Script v6 寫一個雙 EMA（預設 9 與 21）交叉策略：包含趨勢過濾（200 EMA）、基於 ATR 的動態停損與停利倍數輸入參數、只用已收盤 K 棒確認訊號不重繪，並在圖表上畫出進出場標記與均線。',
     },
     {
       id: 'tpl-pine-bb-rsi',
       name: '布林通道 + RSI 均值回歸指標',
+      pinned: false,
       body: '請用 Pine Script v6 撰寫一個結合布林通道與 RSI 超買超賣的均值回歸指標（indicator），當價格觸及下軌且 RSI < 30 標示做多訊號、觸及上軌且 RSI > 70 標示做空訊號，並附帶 alertcondition 快訊條件。',
     },
     {
       id: 'tpl-pine-audit',
       name: '檢查目前腳本是否重繪 (Repaint)',
+      pinned: false,
       body: '請讀取我目前在 Pine 編輯器打開的腳本，幫我做完整程式碼健檢：檢查是否有未來函數、request.security 重繪風險或邏輯漏洞，指出具體行號與改進建議（先不要直接覆寫）。',
     },
     {
       id: 'tpl-pine-fix',
       name: '修復編輯器內的編譯錯誤',
+      pinned: true,
       body: '請讀取我目前 Pine 編輯器裡的腳本與所有編譯錯誤標記，幫我修復所有紅字錯誤，保持原本的交易邏輯不變，並確認通過編譯檢查。',
     },
   ],

@@ -44,14 +44,6 @@
           </svg>
         </button>
 
-        <!-- 常用指令範本 -->
-        <button type="button" id="cp-templates-btn" class="cp-icon-btn" title="常用指令範本" aria-label="常用指令範本">
-          <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
-            <path d="M6 3h9l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
-            <path d="M14 3v6h6M8.5 13h7M8.5 17h4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
-          </svg>
-        </button>
-
         <!-- 歷史對話 -->
         <button type="button" id="cp-history-btn" class="cp-icon-btn" title="歷史對話紀錄" aria-label="歷史對話紀錄">
           <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
@@ -81,7 +73,7 @@
 
     <!-- 主對話捲動區 -->
     <main id="cp-main-scroll" class="cp-main-scroll">
-      <!-- 歡迎畫面與快捷啟動卡 -->
+      <!-- 新對話首頁：內嵌常用指令範本（預設顯示已釘選） -->
       <section id="cp-welcome" class="cp-welcome">
         <div id="cp-setup-callout" class="cp-setup-callout" hidden>
           <div class="cp-setup-callout-body">
@@ -91,14 +83,48 @@
           <button type="button" id="cp-callout-open-api" class="cp-btn-primary cp-btn-sm">立即設定 API</button>
         </div>
 
-        <div class="cp-welcome-hero">
-          <h2 id="cp-welcome-title" class="cp-welcome-title">用自然語言操控您的圖表</h2>
-          <p id="cp-welcome-sub" class="cp-welcome-sub">
-            毫秒級讀取 K 線與指標、計算關鍵支撐壓力並直接畫上 TradingView 圖表。
-          </p>
+        <div class="cp-tpl-toolbar cp-tpl-toolbar-inline">
+          <div class="cp-tpl-top-row">
+            <div id="cp-tpl-tabs" class="cp-tpl-tabs" role="tablist" aria-label="範本分類">
+              <button type="button" class="cp-tpl-tab active" data-tpl-cat="pinned" role="tab" aria-selected="true">★ 已釘選</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="read" role="tab" aria-selected="false">讀圖</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="draw" role="tab" aria-selected="false">畫圖</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="combo" role="tab" aria-selected="false">組合</button>
+              <button type="button" class="cp-tpl-tab" data-tpl-cat="all" role="tab" aria-selected="false">全部</button>
+            </div>
+            <button type="button" id="cp-add-tpl-btn" class="cp-btn-primary cp-btn-sm">+ 新增範本</button>
+          </div>
+          <div class="cp-tpl-search-wrap">
+            <input
+              type="search"
+              id="cp-tpl-search-input"
+              class="cp-input cp-tpl-search-input"
+              placeholder="搜尋範本標題或關鍵字…"
+              autocomplete="off"
+            />
+            <button type="button" id="cp-tpl-search-clear" class="cp-tpl-search-clear" hidden aria-label="清除搜尋">✕</button>
+          </div>
         </div>
 
-        <div id="cp-starters" class="cp-starters"></div>
+        <!-- 新增／編輯範本表單 -->
+        <div id="cp-tpl-editor" class="cp-tpl-editor cp-tpl-editor-inline" hidden>
+          <div class="cp-tpl-editor-row">
+            <input type="text" id="cp-tpl-name-input" class="cp-input" placeholder="範本標題（如：日內短線支撐壓力規劃）" />
+            <select id="cp-tpl-category-select" class="cp-input cp-tpl-cat-select" aria-label="範本分類">
+              <option value="read">讀圖</option>
+              <option value="draw">畫圖</option>
+              <option value="combo">組合</option>
+              <option value="custom" selected>自訂</option>
+            </select>
+          </div>
+          <textarea id="cp-tpl-body-input" class="cp-textarea" rows="4" placeholder="輸入要傳給 AI 的完整指令內容…"></textarea>
+          <div class="cp-tpl-editor-btns">
+            <button type="button" id="cp-tpl-cancel-btn" class="cp-btn-ghost cp-btn-sm">取消</button>
+            <button type="button" id="cp-tpl-save-btn" class="cp-btn-primary cp-btn-sm">儲存範本</button>
+          </div>
+        </div>
+
+        <div id="cp-tpl-list" class="cp-tpl-inline-list"></div>
       </section>
 
       <!-- 訊息清單 -->
@@ -247,7 +273,10 @@
       <div class="cp-modal" role="dialog" aria-modal="true" aria-labelledby="cp-settings-modal-title">
         <div class="cp-modal-header">
           <h2 id="cp-settings-modal-title">系統與個人設定</h2>
-          <button type="button" id="cp-settings-close-btn" class="cp-icon-btn" aria-label="關閉設定視窗">✕</button>
+          <div class="cp-modal-header-right">
+            <span id="cp-settings-version" class="cp-version-badge">v1.5.0</span>
+            <button type="button" id="cp-settings-close-btn" class="cp-icon-btn" aria-label="關閉設定視窗">✕</button>
+          </div>
         </div>
 
         <!-- 設定分類分頁 -->
@@ -649,56 +678,7 @@
       </div>
     </div>
 
-    <!-- ==================== 抽屜 2：常用指令範本管理 ==================== -->
-    <div id="cp-templates-drawer" class="cp-drawer" hidden>
-      <div class="cp-drawer-header">
-        <h3>常用指令範本</h3>
-        <div class="cp-drawer-header-btns">
-          <button type="button" id="cp-add-tpl-btn" class="cp-btn-primary cp-btn-sm">+ 新增範本</button>
-          <button type="button" id="cp-close-tpl-btn" class="cp-icon-btn" aria-label="關閉範本">✕</button>
-        </div>
-      </div>
-      <!-- F1：分類頁籤與關鍵字搜尋列 -->
-      <div class="cp-tpl-toolbar">
-        <div id="cp-tpl-tabs" class="cp-tpl-tabs" role="tablist" aria-label="範本分類">
-          <button type="button" class="cp-tpl-tab active" data-tpl-cat="all" role="tab" aria-selected="true">全部</button>
-          <button type="button" class="cp-tpl-tab" data-tpl-cat="read" role="tab" aria-selected="false">讀圖</button>
-          <button type="button" class="cp-tpl-tab" data-tpl-cat="draw" role="tab" aria-selected="false">畫圖</button>
-          <button type="button" class="cp-tpl-tab" data-tpl-cat="combo" role="tab" aria-selected="false">組合</button>
-          <button type="button" class="cp-tpl-tab" data-tpl-cat="pinned" role="tab" aria-selected="false">★ 已釘選</button>
-        </div>
-        <div class="cp-tpl-search-wrap">
-          <input
-            type="search"
-            id="cp-tpl-search-input"
-            class="cp-input cp-tpl-search-input"
-            placeholder="搜尋範本標題或關鍵字…"
-            autocomplete="off"
-          />
-          <button type="button" id="cp-tpl-search-clear" class="cp-tpl-search-clear" hidden aria-label="清除搜尋">✕</button>
-        </div>
-      </div>
-      <!-- 新增／編輯範本表單 -->
-      <div id="cp-tpl-editor" class="cp-tpl-editor" hidden>
-        <div class="cp-tpl-editor-row">
-          <input type="text" id="cp-tpl-name-input" class="cp-input" placeholder="範本標題（如：日內短線支撐壓力規劃）" />
-          <select id="cp-tpl-category-select" class="cp-input cp-tpl-cat-select" aria-label="範本分類">
-            <option value="read">讀圖</option>
-            <option value="draw">畫圖</option>
-            <option value="combo">組合</option>
-            <option value="custom" selected>自訂</option>
-          </select>
-        </div>
-        <textarea id="cp-tpl-body-input" class="cp-textarea" rows="4" placeholder="輸入要傳給 AI 的完整指令內容…"></textarea>
-        <div class="cp-tpl-editor-btns">
-          <button type="button" id="cp-tpl-cancel-btn" class="cp-btn-ghost cp-btn-sm">取消</button>
-          <button type="button" id="cp-tpl-save-btn" class="cp-btn-primary cp-btn-sm">儲存範本</button>
-        </div>
-      </div>
-      <div id="cp-tpl-list" class="cp-drawer-list"></div>
-    </div>
-
-    <!-- ==================== 抽屜 3：本機歷史對話紀錄 ==================== -->
+    <!-- ==================== 抽屜：本機歷史對話紀錄 ==================== -->
     <div id="cp-history-drawer" class="cp-drawer" hidden>
       <div class="cp-drawer-header">
         <h3>歷史對話紀錄</h3>
