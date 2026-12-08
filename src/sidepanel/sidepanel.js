@@ -222,6 +222,8 @@ const el = {
   avatarUploadBtn: document.getElementById('cp-avatar-upload-btn'),
   avatarResetBtn: document.getElementById('cp-avatar-reset-btn'),
   avatarColors: document.getElementById('cp-avatar-colors'),
+  avatarColorCustom: document.getElementById('cp-avatar-color-custom'),
+  avatarHexLabel: document.getElementById('cp-avatar-hex-label'),
   avatarEmojis: document.getElementById('cp-avatar-emojis'),
   testApiBtn: document.getElementById('cp-test-api-btn'),
   saveApiBtn: document.getElementById('cp-save-api-btn'),
@@ -354,7 +356,7 @@ function renderAvatarIntoElement(node, avatar = prefs.userAvatar, userName = pre
   node.classList.remove('emoji');
   node.innerHTML = '';
 
-  if (av.type === 'image' && typeof av.value === 'string' && av.value.startsWith('data:image/')) {
+  if (av.type === 'image' && typeof av.value === 'string' && (av.value.startsWith('data:image/') || av.value.startsWith('icons/'))) {
     node.style.background = 'transparent';
     const img = document.createElement('img');
     img.src = av.value;
@@ -375,7 +377,7 @@ function renderAvatarIntoElement(node, avatar = prefs.userAvatar, userName = pre
 function buildUserAvatarHtml(avatar = prefs.userAvatar, userName = prefs.userName) {
   const av = avatar || { type: 'initial', value: '', color: '#2962ff' };
   const bg = safeAvatarColor(av.color);
-  if (av.type === 'image' && typeof av.value === 'string' && av.value.startsWith('data:image/')) {
+  if (av.type === 'image' && typeof av.value === 'string' && (av.value.startsWith('data:image/') || av.value.startsWith('icons/'))) {
     return `<span class="cp-msg-avatar user" style="background:transparent"><img src="${av.value}" alt="${escapeHtml(getUserDisplayName(userName))}" /></span>`;
   }
   if (av.type === 'emoji' && av.value) {
@@ -767,12 +769,15 @@ function renderPersonalSettingsDraft() {
   el.avatarColors.querySelectorAll('.cp-color-swatch').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.color?.toLowerCase() === curColor.toLowerCase());
   });
+  if (el.avatarColorCustom) el.avatarColorCustom.value = curColor;
+  if (el.avatarHexLabel) el.avatarHexLabel.textContent = curColor.toUpperCase();
 
   const av = draftPersonal.userAvatar || { type: 'initial', value: '' };
   el.avatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
     const isMatch =
       (btn.dataset.avatarType === 'initial' && av.type === 'initial') ||
-      (btn.dataset.avatarType === 'emoji' && av.type === 'emoji' && btn.dataset.emoji === av.value);
+      (btn.dataset.avatarType === 'emoji' && av.type === 'emoji' && btn.dataset.emoji === av.value) ||
+      (btn.dataset.avatarType === 'image' && av.type === 'image' && btn.dataset.avatarSrc === av.value);
     btn.classList.toggle('active', isMatch);
   });
 }
@@ -878,7 +883,8 @@ function renderOnboardingStep1() {
     el.obAvatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
       const isInit = btn.dataset.avatarType === 'initial' && av.type === 'initial';
       const isEmo = btn.dataset.avatarType === 'emoji' && av.type === 'emoji' && btn.dataset.emoji === av.value;
-      btn.classList.toggle('active', isInit || isEmo);
+      const isImg = btn.dataset.avatarType === 'image' && av.type === 'image' && btn.dataset.avatarSrc === av.value;
+      btn.classList.toggle('active', isInit || isEmo || isImg);
     });
   }
 }
@@ -959,6 +965,7 @@ function openOnboarding() {
     uiFontSize: prefs.uiFontSize ?? 12,
     accentColor: prefs.accentColor || '#2962ff',
     userAvatar: { ...(prefs.userAvatar || { type: 'initial', value: '', color: '#2962ff' }) },
+    avatarTouched: false,
     api: JSON.parse(JSON.stringify(apiConfig)),
   };
   el.obApiKeyInput.type = 'password';
@@ -969,15 +976,28 @@ function openOnboarding() {
   el.obModal.hidden = false;
 }
 
+function resolveOnboardingIdentity(draft, isSkip = false) {
+  const rawName = (el.obNameInput.value || '').trim().slice(0, 30);
+  const userName = rawName || '韭菜';
+  const defaultLeekAvatar = { type: 'image', value: 'icons/leek.png', color: '#2962ff' };
+  let userAvatar = draft.userAvatar || defaultLeekAvatar;
+  if (isSkip || (!draft.avatarTouched && userAvatar.type === 'initial')) {
+    userAvatar = defaultLeekAvatar;
+  }
+  return { userName, userAvatar };
+}
+
 async function handleOnboardingNext() {
   if (!obDraft) return;
-  obDraft.userName = el.obNameInput.value.trim().slice(0, 30);
+  const { userName, userAvatar } = resolveOnboardingIdentity(obDraft, false);
+  obDraft.userName = userName;
+  obDraft.userAvatar = userAvatar;
   prefs = await savePreferences({
-    userName: obDraft.userName,
+    userName,
     chatFontSize: obDraft.chatFontSize,
     uiFontSize: obDraft.uiFontSize,
     accentColor: obDraft.accentColor,
-    userAvatar: obDraft.userAvatar,
+    userAvatar,
   });
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
   applyAccentColorToDom(prefs.accentColor);
@@ -1014,14 +1034,15 @@ async function handleOnboardingTestApi() {
 async function handleOnboardingFinish() {
   if (!obDraft) return;
   syncOnboardingApiDraft();
+  const { userName, userAvatar } = resolveOnboardingIdentity(obDraft, false);
   apiConfig = obDraft.api;
   await saveApiConfig(apiConfig);
   prefs = await savePreferences({
-    userName: obDraft.userName,
+    userName,
     chatFontSize: obDraft.chatFontSize,
     uiFontSize: obDraft.uiFontSize,
     accentColor: obDraft.accentColor,
-    userAvatar: obDraft.userAvatar,
+    userAvatar,
     onboardingDone: true,
   });
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
@@ -1035,11 +1056,15 @@ async function handleOnboardingFinish() {
 async function handleOnboardingSkip() {
   const patch = { onboardingDone: true };
   if (obDraft) {
-    patch.userName = el.obNameInput.value.trim().slice(0, 30);
+    const { userName, userAvatar } = resolveOnboardingIdentity(obDraft, true);
+    patch.userName = userName;
     patch.chatFontSize = obDraft.chatFontSize;
     patch.uiFontSize = obDraft.uiFontSize;
     patch.accentColor = obDraft.accentColor;
-    patch.userAvatar = obDraft.userAvatar;
+    patch.userAvatar = userAvatar;
+  } else {
+    patch.userName = '韭菜';
+    patch.userAvatar = { type: 'image', value: 'icons/leek.png', color: '#2962ff' };
   }
   prefs = await savePreferences(patch);
   applyFontSizesToDom(prefs.chatFontSize, prefs.uiFontSize);
@@ -2150,8 +2175,11 @@ function bindEvents() {
     el.obAvatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!obDraft) return;
+        obDraft.avatarTouched = true;
         const type = btn.dataset.avatarType;
-        if (type === 'emoji') {
+        if (type === 'image' && btn.dataset.avatarSrc) {
+          obDraft.userAvatar = { type: 'image', value: btn.dataset.avatarSrc, color: obDraft.userAvatar?.color || '#2962ff' };
+        } else if (type === 'emoji') {
           obDraft.userAvatar = { type: 'emoji', value: btn.dataset.emoji || '📈', color: obDraft.userAvatar?.color || '#2962ff' };
         } else {
           obDraft.userAvatar = { type: 'initial', value: '', color: obDraft.userAvatar?.color || '#2962ff' };
@@ -2208,11 +2236,24 @@ function bindEvents() {
   });
 
   // 文字縮寫／內建 Emoji 頭像切換
+  if (el.avatarColorCustom) {
+    el.avatarColorCustom.addEventListener('input', () => {
+      if (!draftPersonal) return;
+      draftPersonal.userAvatar = {
+        ...(draftPersonal.userAvatar || { type: 'initial', value: '' }),
+        color: safeAvatarColor(el.avatarColorCustom.value),
+      };
+      renderPersonalSettingsDraft();
+    });
+  }
+
   el.avatarEmojis.querySelectorAll('.cp-emoji-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!draftPersonal) return;
       const color = safeAvatarColor(draftPersonal.userAvatar?.color);
-      if (btn.dataset.avatarType === 'emoji' && btn.dataset.emoji) {
+      if (btn.dataset.avatarType === 'image' && btn.dataset.avatarSrc) {
+        draftPersonal.userAvatar = { type: 'image', value: btn.dataset.avatarSrc, color };
+      } else if (btn.dataset.avatarType === 'emoji' && btn.dataset.emoji) {
         draftPersonal.userAvatar = { type: 'emoji', value: btn.dataset.emoji, color };
       } else {
         draftPersonal.userAvatar = { type: 'initial', value: '', color };
