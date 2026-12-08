@@ -277,11 +277,13 @@
         ></textarea>
 
         <button type="button" id="cp-send-btn" class="cp-send-btn" title="送出訊息 (Enter)" aria-label="送出">
-          <svg id="cp-send-icon" viewBox="0 0 24 24" fill="none" width="15" height="15">
+          <svg id="cp-send-icon" viewBox="0 0 24 24" fill="none" width="15" height="15" aria-hidden="true">
             <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <svg id="cp-stop-icon" viewBox="0 0 24 24" fill="currentColor" width="13" height="13" hidden>
-            <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+          <svg id="cp-stop-icon" viewBox="0 0 24 24" fill="none" width="16" height="16" hidden aria-hidden="true">
+            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.32" stroke-width="2"/>
+            <path class="cp-stop-spin-ring" d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <rect x="8.8" y="8.8" width="6.4" height="6.4" rx="1.4" fill="currentColor"/>
           </svg>
         </button>
       </div>
@@ -319,7 +321,9 @@
                 <button type="button" class="cp-provider-tab" data-provider="openai">OpenAI</button>
                 <button type="button" class="cp-provider-tab" data-provider="anthropic">Claude</button>
                 <button type="button" class="cp-provider-tab" data-provider="gemini">Gemini</button>
+                <button type="button" class="cp-provider-tab" data-provider="deepseek">DeepSeek</button>
                 <button type="button" class="cp-provider-tab" data-provider="openrouter">OpenRouter</button>
+                <button type="button" class="cp-provider-tab" data-provider="orcarouter">OrcaRouter</button>
               </div>
               <p id="cp-provider-hint" class="cp-field-hint"></p>
             </div>
@@ -664,7 +668,9 @@
                 <button type="button" class="cp-provider-tab" data-provider="openai">OpenAI</button>
                 <button type="button" class="cp-provider-tab" data-provider="anthropic">Claude</button>
                 <button type="button" class="cp-provider-tab" data-provider="gemini">Gemini</button>
+                <button type="button" class="cp-provider-tab" data-provider="deepseek">DeepSeek</button>
                 <button type="button" class="cp-provider-tab" data-provider="openrouter">OpenRouter</button>
+                <button type="button" class="cp-provider-tab" data-provider="orcarouter">OrcaRouter</button>
               </div>
               <p id="cp-ob-provider-hint" class="cp-field-hint"></p>
             </div>

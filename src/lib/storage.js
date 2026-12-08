@@ -90,6 +90,42 @@ export const PROVIDER_PRESETS = {
     keyOptional: false,
     hint: '透過單一 OpenRouter 金鑰即可自由切換 Claude、GPT、Gemini、DeepSeek 等數百種模型。',
   },
+  deepseek: {
+    id: 'deepseek',
+    name: 'DeepSeek 官方',
+    protocol: 'openai',
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-flash',
+    suggestedModels: [
+      'deepseek-flash',
+      'deepseek-v4-pro',
+      'deepseek-chat',
+      'deepseek-reasoner',
+    ],
+    placeholderUrl: 'https://api.deepseek.com/v1',
+    placeholderKey: 'sk-...',
+    keyOptional: false,
+    hint: '直連 DeepSeek 官方 API（OpenAI 相容格式），deepseek-flash 支援圖表視覺辨識與工具呼叫，deepseek-v4-pro 擅長深度推理與 Pine 腳本開發。',
+  },
+  orcarouter: {
+    id: 'orcarouter',
+    name: 'OrcaRouter',
+    protocol: 'openai',
+    defaultBaseUrl: 'https://api.orcarouter.ai/v1',
+    defaultModel: 'orcarouter/auto',
+    suggestedModels: [
+      'orcarouter/auto',
+      'openai/gpt-6.2-astra',
+      'openai/gpt-6.2-sol',
+      'anthropic/claude-opus-5.5',
+      'google/gemini-4-carbon',
+      'deepseek/deepseek-v4.1-flash',
+    ],
+    placeholderUrl: 'https://api.orcarouter.ai/v1',
+    placeholderKey: 'sk-orca-...',
+    keyOptional: false,
+    hint: '透過單一 OrcaRouter 金鑰存取 200+ 模型（零加價、隱私不記錄），支援 orcarouter/auto 智慧路由與自動故障切換。',
+  },
 };
 
 export const TEMPLATE_CATEGORIES = {

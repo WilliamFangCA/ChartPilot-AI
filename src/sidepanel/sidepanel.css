@@ -1123,8 +1123,39 @@ body {
   cursor: default;
 }
 
+.cp-send-btn #cp-stop-icon {
+  display: none;
+}
+
 .cp-send-btn.stopping {
   background: var(--cp-bear);
+  color: #ffffff;
+}
+
+.cp-send-btn.stopping:hover:not(:disabled) {
+  background: #be123c;
+}
+
+.cp-send-btn.stopping #cp-send-icon {
+  display: none;
+}
+
+.cp-send-btn.stopping #cp-stop-icon {
+  display: block;
+}
+
+@keyframes cp-stop-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cp-stop-spin-ring {
+  transform-origin: 12px 12px;
+  animation: cp-stop-spin 1.15s linear infinite;
 }
 
 .cp-disclaimer {

@@ -1340,11 +1340,12 @@ function askUserDestructiveConfirm(label, params) {
 function updateSendButtonState() {
   const hasContent =
     el.promptInput.value.trim().length > 0 || !!attachedImage || !!attachedText;
-  el.sendIcon.hidden = isGenerating;
-  el.stopIcon.hidden = !isGenerating;
+  el.sendIcon.toggleAttribute('hidden', isGenerating);
+  el.stopIcon.toggleAttribute('hidden', !isGenerating);
   el.sendBtn.classList.toggle('stopping', isGenerating);
   el.sendBtn.disabled = !isGenerating && !hasContent;
   el.sendBtn.title = isGenerating ? '停止生成' : '送出訊息 (Enter)';
+  el.sendBtn.setAttribute('aria-label', isGenerating ? '停止生成' : '送出');
   if (el.pinnedBar) {
     for (const chip of el.pinnedBar.querySelectorAll('.cp-pinned-chip')) {
       chip.disabled = isGenerating;
@@ -1848,7 +1849,7 @@ async function renderTemplatesList() {
         <div class="cp-drawer-item-top">
           <div class="cp-drawer-item-heading">
             <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
-            <button type="button" class="cp-drawer-item-title cp-tpl-title-btn" data-run-tpl="${tpl.id}" title="點擊直接執行">${escapeHtml(tpl.name)}</button>
+            <button type="button" class="cp-drawer-item-title cp-tpl-title-btn" data-run-tpl="${tpl.id}" title="${escapeHtml(tpl.name)}">${escapeHtml(tpl.name)}</button>
           </div>
           <div class="cp-drawer-item-acts">
             ${badgeHtml}${optBadges}
@@ -2416,21 +2417,25 @@ function bindEvents() {
   el.testApiBtn.addEventListener('click', () => void handleTestApi());
   el.saveApiBtn.addEventListener('click', () => void handleSaveApi());
 
-  // 模式切換
-  el.tabCopilot.addEventListener('click', () => {
-    if (activeMode !== 'copilot') {
-      activeMode = 'copilot';
-      void savePreferences({ defaultMode: 'copilot' });
+  // 模式切換（若目前已有對話，點擊任一模式頁籤皆如同開啟新對話並顯示範本首頁）
+  function switchModeTab(mode) {
+    const modeChanged = activeMode !== mode;
+    const inConversation = uiMessages.length > 0 || isGenerating;
+    if (!modeChanged && !inConversation) return;
+
+    if (modeChanged) {
+      activeMode = mode;
+      void savePreferences({ defaultMode: mode });
+    }
+    if (inConversation) {
+      startNewChat();
+    }
+    if (modeChanged) {
       renderWelcomeAndMode();
     }
-  });
-  el.tabPine.addEventListener('click', () => {
-    if (activeMode !== 'pine') {
-      activeMode = 'pine';
-      void savePreferences({ defaultMode: 'pine' });
-      renderWelcomeAndMode();
-    }
-  });
+  }
+  el.tabCopilot.addEventListener('click', () => switchModeTab('copilot'));
+  el.tabPine.addEventListener('click', () => switchModeTab('pine'));
 
   // 新對話、範本、歷史紀錄
   el.newChatBtn.addEventListener('click', startNewChat);
