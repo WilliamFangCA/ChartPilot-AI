@@ -407,6 +407,29 @@ body {
   gap: 7px;
 }
 
+.cp-msg-save-tpl-btn {
+  margin-left: auto;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cp-text-muted);
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1.5px);
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.cp-msg-save-tpl-btn:hover {
+  color: var(--cp-primary);
+  border-color: var(--cp-primary-border, rgba(41, 98, 255, 0.25));
+  background: var(--cp-primary-soft, rgba(41, 98, 255, 0.08));
+}
+
+.cp-msg-save-tpl-btn.saved {
+  color: var(--cp-ok, #16a34a);
+}
+
 .cp-msg-avatar {
   width: 22px;
   height: 22px;
@@ -1532,6 +1555,63 @@ body {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.cp-tpl-top-acts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cp-tpl-card {
+  flex-direction: row !important;
+  align-items: stretch;
+  gap: 8px !important;
+  padding-left: 6px !important;
+  position: relative;
+  transition: opacity 0.15s, border-color 0.15s;
+}
+
+.cp-tpl-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  flex-shrink: 0;
+  color: var(--cp-text-muted);
+  cursor: grab;
+  border-radius: 4px;
+  user-select: none;
+  touch-action: none;
+}
+
+.cp-tpl-drag-handle:hover {
+  color: var(--cp-text);
+  background: var(--cp-bg);
+}
+
+.cp-tpl-drag-handle:active {
+  cursor: grabbing;
+}
+
+.cp-tpl-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cp-tpl-card.dragging {
+  opacity: 0.45;
+}
+
+.cp-tpl-card.cp-drag-over-top {
+  box-shadow: 0 -2px 0 0 var(--cp-primary);
+}
+
+.cp-tpl-card.cp-drag-over-bottom {
+  box-shadow: 0 2px 0 0 var(--cp-primary);
 }
 
 .cp-tpl-editor-inline {

@@ -15,6 +15,7 @@ import {
   TEMPLATE_CATEGORIES,
   getTemplates,
   saveTemplates,
+  restoreDefaultTemplates,
   getSessions,
   upsertSession,
   deleteSession,
@@ -104,6 +105,7 @@ let attachedImage = null;
 let attachedText = null;
 let transcriptMode = false;
 let editingTemplateId = null;
+let draggingTemplateId = null;
 let activeTemplateCategory = 'pinned';
 let templateSearchQuery = '';
 let currentWindowId = null;
@@ -258,6 +260,7 @@ const el = {
   // 內嵌範本與歷史抽屜
   settingsVersion: document.getElementById('cp-settings-version'),
   pinnedBar: document.getElementById('cp-pinned-bar'),
+  resetTplBtn: document.getElementById('cp-reset-tpl-btn'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
   tplTabs: document.getElementById('cp-tpl-tabs'),
   tplSearchInput: document.getElementById('cp-tpl-search-input'),
@@ -1168,11 +1171,15 @@ function renderMessages() {
   el.messages.innerHTML = uiMessages
     .map((m) => {
       if (m.role === 'user') {
+        const saveTplBtnHtml = m.text && m.text.trim()
+          ? `<button type="button" class="cp-msg-save-tpl-btn" data-save-msg-tpl="${m.id}" title="將這則指令存成常用範本">＋ 存成範本</button>`
+          : '';
         return `
           <article class="cp-msg" data-id="${m.id}">
             <div class="cp-msg-head">
               ${buildUserAvatarHtml(prefs.userAvatar, prefs.userName)}
               <span class="cp-msg-who">${escapeHtml(getUserDisplayName(prefs.userName))}</span>
+              ${saveTplBtnHtml}
             </div>
             ${m.image ? `<img src="${m.image}" class="cp-msg-img" alt="附圖" />` : ''}
             ${
@@ -1662,7 +1669,8 @@ async function renderTemplatesList() {
 
   for (const tpl of filtered) {
     const item = document.createElement('div');
-    item.className = 'cp-drawer-item';
+    item.className = 'cp-drawer-item cp-tpl-card';
+    item.dataset.tplId = tpl.id;
     const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '自訂';
     const badgeHtml = !isPine ? `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>` : '';
     const optBadges = !isPine
@@ -1673,21 +1681,87 @@ async function renderTemplatesList() {
         ].join('')
       : '';
     item.innerHTML = `
-      <div class="cp-drawer-item-top">
-        <div class="cp-drawer-item-heading">
-          <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
-          <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
-          ${badgeHtml}${optBadges}
-        </div>
-        <div class="cp-drawer-item-acts">
-          <button type="button" class="cp-btn-primary cp-btn-sm" data-run-tpl="${tpl.id}">執行</button>
-          <button type="button" class="cp-btn-ghost cp-btn-sm" data-fill-tpl="${tpl.id}" title="填入輸入框微調後再送出">填入</button>
-          <button type="button" class="cp-btn-ghost cp-btn-sm" data-edit-tpl="${tpl.id}">編輯</button>
-          <button type="button" class="cp-icon-btn" data-del-tpl="${tpl.id}" title="刪除">🗑</button>
-        </div>
+      <div class="cp-tpl-drag-handle" title="拖曳調整排序" aria-label="拖曳調整排序">
+        <svg viewBox="0 0 12 20" fill="currentColor" width="10" height="16" aria-hidden="true">
+          <circle cx="3.5" cy="4" r="1.3"/><circle cx="8.5" cy="4" r="1.3"/>
+          <circle cx="3.5" cy="10" r="1.3"/><circle cx="8.5" cy="10" r="1.3"/>
+          <circle cx="3.5" cy="16" r="1.3"/><circle cx="8.5" cy="16" r="1.3"/>
+        </svg>
       </div>
-      <div class="cp-drawer-item-body">${escapeHtml(tpl.body)}</div>
+      <div class="cp-tpl-card-main">
+        <div class="cp-drawer-item-top">
+          <div class="cp-drawer-item-heading">
+            <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
+            <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
+            ${badgeHtml}${optBadges}
+          </div>
+          <div class="cp-drawer-item-acts">
+            <button type="button" class="cp-btn-primary cp-btn-sm" data-run-tpl="${tpl.id}">執行</button>
+            <button type="button" class="cp-btn-ghost cp-btn-sm" data-fill-tpl="${tpl.id}" title="填入輸入框微調後再送出">填入</button>
+            <button type="button" class="cp-btn-ghost cp-btn-sm" data-edit-tpl="${tpl.id}">編輯</button>
+            <button type="button" class="cp-icon-btn" data-del-tpl="${tpl.id}" title="刪除">🗑</button>
+            <button type="button" class="cp-icon-btn" data-dup-tpl="${tpl.id}" title="複製範本" aria-label="複製範本">
+              <svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true">
+                <rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="cp-drawer-item-body">${escapeHtml(tpl.body)}</div>
+      </div>
     `;
+
+    // F9：左側垂直置中拖曳手把排序
+    const handle = item.querySelector('.cp-tpl-drag-handle');
+    handle.addEventListener('mousedown', () => { item.draggable = true; });
+    handle.addEventListener('mouseup', () => { item.draggable = false; });
+    item.addEventListener('dragstart', (e) => {
+      draggingTemplateId = tpl.id;
+      item.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', tpl.id);
+      }
+    });
+    item.addEventListener('dragend', () => {
+      item.draggable = false;
+      draggingTemplateId = null;
+      item.classList.remove('dragging');
+      for (const elCard of el.tplList.querySelectorAll('.cp-tpl-card')) {
+        elCard.classList.remove('cp-drag-over-top', 'cp-drag-over-bottom');
+      }
+    });
+    item.addEventListener('dragover', (e) => {
+      if (!draggingTemplateId || draggingTemplateId === tpl.id) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      const rect = item.getBoundingClientRect();
+      const isTopHalf = e.clientY < rect.top + rect.height / 2;
+      item.classList.toggle('cp-drag-over-top', isTopHalf);
+      item.classList.toggle('cp-drag-over-bottom', !isTopHalf);
+    });
+    item.addEventListener('dragleave', () => {
+      item.classList.remove('cp-drag-over-top', 'cp-drag-over-bottom');
+    });
+    item.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      const placeBefore = item.classList.contains('cp-drag-over-top');
+      item.classList.remove('cp-drag-over-top', 'cp-drag-over-bottom');
+      const sourceId = draggingTemplateId || e.dataTransfer?.getData('text/plain');
+      if (!sourceId || sourceId === tpl.id) return;
+      const fromIdx = list.findIndex((x) => x.id === sourceId);
+      const targetIdx = list.findIndex((x) => x.id === tpl.id);
+      if (fromIdx < 0 || targetIdx < 0) return;
+      const next = [...list];
+      const [moved] = next.splice(fromIdx, 1);
+      let insertIdx = next.findIndex((x) => x.id === tpl.id);
+      if (!placeBefore) insertIdx += 1;
+      next.splice(insertIdx, 0, moved);
+      await saveTemplates(activeMode, next);
+      await renderTemplatesList();
+    });
+
     item.querySelector(`[data-pin-tpl="${tpl.id}"]`).addEventListener('click', async () => {
       const next = list.map((x) => (x.id === tpl.id ? { ...x, pinned: !x.pinned } : x));
       await saveTemplates(activeMode, next);
@@ -1713,6 +1787,28 @@ async function renderTemplatesList() {
       const next = list.filter((x) => x.id !== tpl.id);
       await saveTemplates(activeMode, next);
       await renderTemplatesList();
+    });
+    item.querySelector(`[data-dup-tpl="${tpl.id}"]`).addEventListener('click', async () => {
+      const copy = {
+        ...tpl,
+        id: `tpl_${createId()}`,
+        name: `${tpl.name} (副本)`,
+      };
+      const idx = list.findIndex((x) => x.id === tpl.id);
+      const next = [...list];
+      next.splice(idx + 1, 0, copy);
+      await saveTemplates(activeMode, next);
+      await renderTemplatesList();
+      editingTemplateId = copy.id;
+      el.tplNameInput.value = copy.name;
+      el.tplCategorySelect.value = TEMPLATE_CATEGORIES[copy.category] ? copy.category : 'custom';
+      el.tplBodyInput.value = copy.body;
+      el.tplOptClear.checked = Boolean(copy.clearAiBefore);
+      el.tplOptCapture.checked = Boolean(copy.autoCapture);
+      el.tplOptSave.checked = Boolean(copy.autoSaveLocal);
+      el.tplEditor.hidden = false;
+      el.tplNameInput.focus();
+      el.tplNameInput.select();
     });
     el.tplList.appendChild(item);
   }
@@ -2118,6 +2214,13 @@ function bindEvents() {
     el.tplSearchInput.focus();
     void renderTemplatesList();
   });
+  el.resetTplBtn.addEventListener('click', async () => {
+    const modeLabel = activeMode === 'pine' ? 'Pine 工作室' : '圖表 Copilot';
+    if (!confirm(`確定要還原「${modeLabel}」的內建預設範本嗎？（您自訂新增的範本會保留）`)) return;
+    await restoreDefaultTemplates(activeMode);
+    await renderTemplatesList();
+    showDrawToast('✓ 已還原內建預設範本（已保留自訂項目）', 'ok');
+  });
   el.addTplBtn.addEventListener('click', () => {
     editingTemplateId = null;
     el.tplNameInput.value = '';
@@ -2299,6 +2402,37 @@ function bindEvents() {
 
   // 訊息區委派點擊：複製程式碼、載入至編輯器、展開／收合執行細節
   el.messages.addEventListener('click', async (e) => {
+    const saveMsgTplBtn = e.target.closest('[data-save-msg-tpl]');
+    if (saveMsgTplBtn) {
+      const id = saveMsgTplBtn.getAttribute('data-save-msg-tpl');
+      const msg = uiMessages.find((m) => m.id === id);
+      const body = (msg?.text || '').trim();
+      if (!body) return;
+      const list = await getTemplates(activeMode);
+      const exists = list.find((t) => t.body.trim() === body);
+      if (exists) {
+        saveMsgTplBtn.textContent = '✓ 已在範本中';
+        saveMsgTplBtn.classList.add('saved');
+        showDrawToast(`此指令已存在於範本：「${exists.name}」`, 'warn');
+        return;
+      }
+      const firstLine = body.split(/\r?\n/)[0].trim();
+      const autoTitle = firstLine.length > 20 ? `${firstLine.slice(0, 20)}…` : firstLine;
+      const next = [{
+        id: `tpl_${createId()}`,
+        name: autoTitle || '自訂指令範本',
+        body,
+        category: 'custom',
+        pinned: false,
+      }, ...list];
+      await saveTemplates(activeMode, next);
+      await renderTemplatesList();
+      saveMsgTplBtn.textContent = '✓ 已存範本';
+      saveMsgTplBtn.classList.add('saved');
+      showDrawToast(`✓ 已存成常用範本：「${autoTitle}」`, 'ok');
+      return;
+    }
+
     const toggleBtn = e.target.closest('[data-toggle-details]');
     if (toggleBtn) {
       const id = toggleBtn.getAttribute('data-toggle-details');

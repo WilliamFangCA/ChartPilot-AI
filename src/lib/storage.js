@@ -505,6 +505,18 @@ export async function saveTemplates(mode, list) {
   await chrome.storage.local.set(payload);
 }
 
+export async function restoreDefaultTemplates(mode) {
+  const isPine = mode === 'pine';
+  const targetMode = isPine ? 'pine' : 'copilot';
+  const current = await getTemplates(targetMode);
+  const defaults = DEFAULT_TEMPLATES[targetMode].map((t) => normalizeTemplate(t, targetMode));
+  const defaultIds = new Set(defaults.map((t) => t.id));
+  const customOnly = current.filter((t) => !defaultIds.has(t.id));
+  const restored = [...customOnly, ...defaults].slice(0, 60);
+  await saveTemplates(targetMode, restored);
+  return restored;
+}
+
 export async function getSessions() {
   const data = await chrome.storage.local.get(STORAGE_KEYS.SESSIONS);
   return Array.isArray(data?.[STORAGE_KEYS.SESSIONS]) ? data[STORAGE_KEYS.SESSIONS] : [];
