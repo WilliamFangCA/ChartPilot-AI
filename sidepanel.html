@@ -658,9 +658,37 @@
           <button type="button" id="cp-close-tpl-btn" class="cp-icon-btn" aria-label="關閉範本">✕</button>
         </div>
       </div>
+      <!-- F1：分類頁籤與關鍵字搜尋列 -->
+      <div class="cp-tpl-toolbar">
+        <div id="cp-tpl-tabs" class="cp-tpl-tabs" role="tablist" aria-label="範本分類">
+          <button type="button" class="cp-tpl-tab active" data-tpl-cat="all" role="tab" aria-selected="true">全部</button>
+          <button type="button" class="cp-tpl-tab" data-tpl-cat="read" role="tab" aria-selected="false">讀圖</button>
+          <button type="button" class="cp-tpl-tab" data-tpl-cat="draw" role="tab" aria-selected="false">畫圖</button>
+          <button type="button" class="cp-tpl-tab" data-tpl-cat="combo" role="tab" aria-selected="false">組合</button>
+          <button type="button" class="cp-tpl-tab" data-tpl-cat="pinned" role="tab" aria-selected="false">★ 已釘選</button>
+        </div>
+        <div class="cp-tpl-search-wrap">
+          <input
+            type="search"
+            id="cp-tpl-search-input"
+            class="cp-input cp-tpl-search-input"
+            placeholder="搜尋範本標題或關鍵字…"
+            autocomplete="off"
+          />
+          <button type="button" id="cp-tpl-search-clear" class="cp-tpl-search-clear" hidden aria-label="清除搜尋">✕</button>
+        </div>
+      </div>
       <!-- 新增／編輯範本表單 -->
       <div id="cp-tpl-editor" class="cp-tpl-editor" hidden>
-        <input type="text" id="cp-tpl-name-input" class="cp-input" placeholder="範本標題（如：日內短線支撐壓力規劃）" />
+        <div class="cp-tpl-editor-row">
+          <input type="text" id="cp-tpl-name-input" class="cp-input" placeholder="範本標題（如：日內短線支撐壓力規劃）" />
+          <select id="cp-tpl-category-select" class="cp-input cp-tpl-cat-select" aria-label="範本分類">
+            <option value="read">讀圖</option>
+            <option value="draw">畫圖</option>
+            <option value="combo">組合</option>
+            <option value="custom" selected>自訂</option>
+          </select>
+        </div>
         <textarea id="cp-tpl-body-input" class="cp-textarea" rows="4" placeholder="輸入要傳給 AI 的完整指令內容…"></textarea>
         <div class="cp-tpl-editor-btns">
           <button type="button" id="cp-tpl-cancel-btn" class="cp-btn-ghost cp-btn-sm">取消</button>

@@ -1,5 +1,12 @@
 # 版本紀錄
 
+## 1.5.0
+- 常用指令範本新增分類整理與搜尋功能（F1）：支援「全部／讀圖／畫圖／組合／★ 已釘選」分類頁籤、關鍵字即時篩選、星號釘選，以及新增／編輯範本時自訂分類。
+- 擴充 20 組內建圖表 Copilot 實用範本（老使用者升級時自動保留既有自訂範本並補齊新版內建項目）：
+  - **讀圖類（5 組）**：30 秒盤面快篩、趨勢判斷、目前位置評估、圖表截圖解讀（執行時自動擷取圖表畫面）、現有持倉診斷。
+  - **畫圖類（9 組）**：支撐壓力區間、SMC 結構標記、斐波那契回撤、多單／空單盈虧比倉位框、趨勢線／平行通道、盤整箱型、前高前低／流動性池、ATR 停損停利參考線。
+  - **組合類（6 組）**：完整盤面分析一鍵版、開盤前檢查 SOP、多時框共振掃描、假突破／破底翻捕捉、順勢回踩掛單規劃、進場前檢查表。
+
 ## 1.4.3
 - 更新各供應商預設與建議 AI 模型清單（`gpt-6.2-astra`、`claude-opus-5-5`、`gemini-4-carbon`、`deepseek-v4-pro` 等，OpenRouter DeepSeek 改為支援圖片輸入的 `deepseek/deepseek-v4.1-flash`），並同步更新設定頁與新手引導模型範例文字（感謝 [@WilliamFangCA](https://github.com/WilliamFangCA) 貢獻 [#1](https://github.com/k68452633/ChartPilot-AI/pull/1)）。
 - 改善新一代模型參數相容性：對 GPT-5+／o 系列改送 `max_completion_tokens` 並移除 `temperature`；對 Claude Opus 4.7+／5.x（直連與 OpenAI 相容閘道）及 Gemini 4+ 移除 `temperature`，避免回傳 HTTP 400。

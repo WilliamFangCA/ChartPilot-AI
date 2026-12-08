@@ -12,6 +12,7 @@ import {
   setTheme,
   getPreferences,
   savePreferences,
+  TEMPLATE_CATEGORIES,
   getTemplates,
   saveTemplates,
   getSessions,
@@ -102,6 +103,8 @@ let attachedImage = null;
 let attachedText = null;
 let transcriptMode = false;
 let editingTemplateId = null;
+let activeTemplateCategory = 'all';
+let templateSearchQuery = '';
 let currentWindowId = null;
 
 // 語音辨識狀態
@@ -259,8 +262,12 @@ const el = {
   templatesDrawer: document.getElementById('cp-templates-drawer'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
   closeTplBtn: document.getElementById('cp-close-tpl-btn'),
+  tplTabs: document.getElementById('cp-tpl-tabs'),
+  tplSearchInput: document.getElementById('cp-tpl-search-input'),
+  tplSearchClear: document.getElementById('cp-tpl-search-clear'),
   tplEditor: document.getElementById('cp-tpl-editor'),
   tplNameInput: document.getElementById('cp-tpl-name-input'),
+  tplCategorySelect: document.getElementById('cp-tpl-category-select'),
   tplBodyInput: document.getElementById('cp-tpl-body-input'),
   tplCancelBtn: document.getElementById('cp-tpl-cancel-btn'),
   tplSaveBtn: document.getElementById('cp-tpl-save-btn'),
@@ -1337,7 +1344,7 @@ async function persistCurrentSession() {
   });
 }
 
-async function sendUserMessage(overrideText = null) {
+async function sendUserMessage(overrideText = null, options = {}) {
   if (isGenerating) return;
   showComposerAlert('');
 
@@ -1348,7 +1355,7 @@ async function sendUserMessage(overrideText = null) {
   }
 
   const typed = (overrideText !== null ? overrideText : el.promptInput.value).trim();
-  const img = overrideText !== null ? null : attachedImage;
+  const img = options?.overrideImage ?? (overrideText !== null ? null : attachedImage);
   const pasted = overrideText !== null ? null : attachedText;
   if (!typed && !img && !pasted) return;
 
@@ -1523,27 +1530,95 @@ function startNewChat() {
 }
 
 // ── 8. 常用範本抽屜與歷史紀錄抽屜 ────────────────────────────
+function syncTemplateTabsUi() {
+  const isPine = activeMode === 'pine';
+  if (isPine && !['all', 'pinned'].includes(activeTemplateCategory)) {
+    activeTemplateCategory = 'all';
+  }
+  el.tplCategorySelect.hidden = isPine;
+  for (const btn of el.tplTabs.querySelectorAll('.cp-tpl-tab')) {
+    const cat = btn.dataset.tplCat;
+    btn.hidden = isPine && !['all', 'pinned'].includes(cat);
+    const isActive = cat === activeTemplateCategory;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
+  }
+}
+
+async function executeTemplate(tpl) {
+  el.templatesDrawer.hidden = true;
+  if (tpl.autoCapture && activeMode === 'copilot') {
+    showComposerAlert('');
+    const res = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' });
+    if (!res?.ok || !res.dataUrl) {
+      showComposerAlert(res?.error || '無法擷取圖表畫面，請確認 TradingView 圖表分頁已打開。');
+      return;
+    }
+    const compressed = await compressImageDataUrl(res.dataUrl);
+    await sendUserMessage(tpl.body, { overrideImage: compressed });
+    return;
+  }
+  await sendUserMessage(tpl.body);
+}
+
 async function openTemplatesDrawer() {
   el.tplEditor.hidden = true;
   editingTemplateId = null;
+  templateSearchQuery = '';
+  el.tplSearchInput.value = '';
+  el.tplSearchClear.hidden = true;
+  syncTemplateTabsUi();
   await renderTemplatesList();
   el.templatesDrawer.hidden = false;
 }
 
 async function renderTemplatesList() {
+  syncTemplateTabsUi();
   const list = await getTemplates(activeMode);
+  const query = templateSearchQuery.trim().toLowerCase();
+  const isPine = activeMode === 'pine';
+
+  const filtered = list.filter((tpl) => {
+    if (activeTemplateCategory === 'pinned') {
+      if (!tpl.pinned) return false;
+    } else if (activeTemplateCategory !== 'all') {
+      if (tpl.category !== activeTemplateCategory) return false;
+    }
+    if (!query) return true;
+    const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '';
+    return (
+      tpl.name.toLowerCase().includes(query) ||
+      tpl.body.toLowerCase().includes(query) ||
+      catLabel.toLowerCase().includes(query)
+    );
+  });
+
   el.tplList.innerHTML = '';
   if (list.length === 0) {
     el.tplList.innerHTML = '<div class="cp-empty-note">尚無範本，點擊右上角「+ 新增範本」建立專屬指令。</div>';
     return;
   }
+  if (filtered.length === 0) {
+    const emptyMsg = activeTemplateCategory === 'pinned' && !query
+      ? '尚未釘選任何範本，可點擊範本旁的「☆」加入常用釘選。'
+      : '找不到符合條件的範本，請調整分類頁籤或搜尋關鍵字。';
+    el.tplList.innerHTML = `<div class="cp-empty-note">${emptyMsg}</div>`;
+    return;
+  }
 
-  for (const tpl of list) {
+  for (const tpl of filtered) {
     const item = document.createElement('div');
     item.className = 'cp-drawer-item';
+    const catLabel = TEMPLATE_CATEGORIES[tpl.category] || '自訂';
+    const badgeHtml = !isPine ? `<span class="cp-tpl-badge">${escapeHtml(catLabel)}</span>` : '';
+    const capHtml = !isPine && tpl.autoCapture ? '<span class="cp-tpl-badge cp-tpl-badge-cap" title="執行時自動擷取圖表畫面">📷 截圖</span>' : '';
     item.innerHTML = `
       <div class="cp-drawer-item-top">
-        <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
+        <div class="cp-drawer-item-heading">
+          <button type="button" class="cp-icon-btn cp-tpl-pin-btn ${tpl.pinned ? 'pinned' : ''}" data-pin-tpl="${tpl.id}" title="${tpl.pinned ? '取消釘選' : '釘選範本'}" aria-label="${tpl.pinned ? '取消釘選' : '釘選範本'}">${tpl.pinned ? '★' : '☆'}</button>
+          <span class="cp-drawer-item-title">${escapeHtml(tpl.name)}</span>
+          ${badgeHtml}${capHtml}
+        </div>
         <div class="cp-drawer-item-acts">
           <button type="button" class="cp-btn-primary cp-btn-sm" data-run-tpl="${tpl.id}">執行</button>
           <button type="button" class="cp-btn-ghost cp-btn-sm" data-edit-tpl="${tpl.id}">編輯</button>
@@ -1552,13 +1627,18 @@ async function renderTemplatesList() {
       </div>
       <div class="cp-drawer-item-body">${escapeHtml(tpl.body)}</div>
     `;
+    item.querySelector(`[data-pin-tpl="${tpl.id}"]`).addEventListener('click', async () => {
+      const next = list.map((x) => (x.id === tpl.id ? { ...x, pinned: !x.pinned } : x));
+      await saveTemplates(activeMode, next);
+      await renderTemplatesList();
+    });
     item.querySelector(`[data-run-tpl="${tpl.id}"]`).addEventListener('click', () => {
-      el.templatesDrawer.hidden = true;
-      void sendUserMessage(tpl.body);
+      void executeTemplate(tpl);
     });
     item.querySelector(`[data-edit-tpl="${tpl.id}"]`).addEventListener('click', () => {
       editingTemplateId = tpl.id;
       el.tplNameInput.value = tpl.name;
+      el.tplCategorySelect.value = TEMPLATE_CATEGORIES[tpl.category] ? tpl.category : 'custom';
       el.tplBodyInput.value = tpl.body;
       el.tplEditor.hidden = false;
     });
@@ -1925,9 +2005,30 @@ function bindEvents() {
   el.newChatBtn.addEventListener('click', startNewChat);
   el.templatesBtn.addEventListener('click', () => void openTemplatesDrawer());
   el.closeTplBtn.addEventListener('click', () => { el.templatesDrawer.hidden = true; });
+  el.tplTabs.addEventListener('click', (e) => {
+    const btn = e.target.closest('.cp-tpl-tab');
+    if (!btn) return;
+    activeTemplateCategory = btn.dataset.tplCat || 'all';
+    void renderTemplatesList();
+  });
+  el.tplSearchInput.addEventListener('input', () => {
+    templateSearchQuery = el.tplSearchInput.value;
+    el.tplSearchClear.hidden = !templateSearchQuery;
+    void renderTemplatesList();
+  });
+  el.tplSearchClear.addEventListener('click', () => {
+    templateSearchQuery = '';
+    el.tplSearchInput.value = '';
+    el.tplSearchClear.hidden = true;
+    el.tplSearchInput.focus();
+    void renderTemplatesList();
+  });
   el.addTplBtn.addEventListener('click', () => {
     editingTemplateId = null;
     el.tplNameInput.value = '';
+    el.tplCategorySelect.value = ['read', 'draw', 'combo'].includes(activeTemplateCategory)
+      ? activeTemplateCategory
+      : 'custom';
     el.tplBodyInput.value = el.promptInput.value.trim();
     el.tplEditor.hidden = false;
     el.tplNameInput.focus();
@@ -1936,13 +2037,16 @@ function bindEvents() {
   el.tplSaveBtn.addEventListener('click', async () => {
     const name = el.tplNameInput.value.trim() || '自訂指令範本';
     const body = el.tplBodyInput.value.trim();
+    const category = activeMode === 'pine'
+      ? 'custom'
+      : (TEMPLATE_CATEGORIES[el.tplCategorySelect.value] ? el.tplCategorySelect.value : 'custom');
     if (!body) return;
     const list = await getTemplates(activeMode);
     let next;
     if (editingTemplateId) {
-      next = list.map((t) => (t.id === editingTemplateId ? { ...t, name, body } : t));
+      next = list.map((t) => (t.id === editingTemplateId ? { ...t, name, body, category } : t));
     } else {
-      next = [{ id: `tpl_${createId()}`, name, body }, ...list];
+      next = [{ id: `tpl_${createId()}`, name, body, category, pinned: false }, ...list];
     }
     await saveTemplates(activeMode, next);
     el.tplEditor.hidden = true;

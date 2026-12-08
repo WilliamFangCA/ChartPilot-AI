@@ -10,6 +10,7 @@ export const STORAGE_KEYS = {
   SESSIONS: 'cp_chat_sessions',
   ACTIVE_SESSION: 'cp_active_session',
   TEMPLATES_COPILOT: 'cp_templates_copilot',
+  TEMPLATES_COPILOT_VER: 'cp_templates_copilot_ver',
   TEMPLATES_PINE: 'cp_templates_pine',
   LOCAL_DRAWINGS: 'cp_local_drawings',
 };
@@ -90,32 +91,169 @@ export const PROVIDER_PRESETS = {
   },
 };
 
+export const TEMPLATE_CATEGORIES = {
+  read: '讀圖',
+  draw: '畫圖',
+  combo: '組合',
+  custom: '自訂',
+};
+
+const CURRENT_COPILOT_TEMPLATES_VER = 2;
+const LEGACY_COPILOT_TEMPLATE_IDS = new Set([
+  'tpl-full-plan',
+  'tpl-sr-zones',
+  'tpl-smc',
+  'tpl-mtf',
+  'tpl-clear',
+]);
+
 export const DEFAULT_TEMPLATES = {
   copilot: [
+    // ── A. 讀圖類（只分析，不畫圖）────────────────────────────
     {
-      id: 'tpl-full-plan',
-      name: '完整盤面解析與畫線',
-      body: '請完整分析目前這張圖表：先讀取近期 K 線並計算關鍵支撐與壓力區間，直接在圖表上畫出支撐區、壓力區與關鍵水平價位；接著依結構與動能給我多空偏見、進場價、停損、停利與盈虧比計畫，並在圖上畫出對應的多/空倉位框，最後說明哪個價位跌破或突破會讓此觀點失效。',
+      id: 'tpl-r1-quick-scan',
+      name: '30 秒盤面快篩',
+      category: 'read',
+      pinned: true,
+      body: '請先讀取當前圖表 K 線與技術數據（get_ohlcv_bars、compute_levels），做 30 秒盤面快篩：用精簡條列總結目前趨勢方向、現價相對關鍵支撐／壓力的位置、動能強弱與主要風險，最後直接給出明確結論（「偏多觀察／偏空觀察／觀望等待」）與關鍵觸發價位。只分析，不要在圖表上畫圖。',
     },
     {
-      id: 'tpl-sr-zones',
-      name: '標記支撐與壓力區',
-      body: '請讀取當前圖表的 K 線數據，找出最重要的支撐與壓力區間，直接用矩形區間（附標籤）與水平線畫在圖表上，並簡短說明每個價位的重要性。',
+      id: 'tpl-r2-trend',
+      name: '趨勢判斷',
+      category: 'read',
+      pinned: false,
+      body: '請讀取當前圖表 K 線與均線數據（compute_levels，含 EMA 20/50/200），判斷目前處於上升趨勢、下降趨勢還是盤整區間：說明均線排列、高低點結構（HH/HL 或 LH/LL）與趨勢轉折的關鍵防守價位。只分析，不要畫圖。',
     },
     {
-      id: 'tpl-smc',
-      name: 'SMC 結構與 FVG 缺口',
-      body: '請對當前圖表執行 SMC 聰明錢結構分析（Swing 高低點、BOS/CHoCH 與未回補的 FVG 公允價值缺口），把最重要的供需區與缺口畫在圖表上並解讀目前趨勢。',
+      id: 'tpl-r9-location',
+      name: '目前位置評估',
+      category: 'read',
+      pinned: false,
+      body: '請讀取當前圖表 K 線並計算支撐壓力與 ATR（compute_levels），評估「現在這個價位進場划不划算」：列出目前現價距離最近支撐與最近壓力的百分比與 ATR 倍數、估算此時做多與做空的潛在盈虧比，明確說明目前屬於好位置還是追高／殺低的半山腰。只分析，不要畫圖。',
     },
     {
-      id: 'tpl-mtf',
-      name: '多時框共振檢查',
-      body: '請幫我檢查目前商品在大時框與當前時框的趨勢方向與動能指標（如 EMA 50/200 與 RSI），整理多時框是否共振，並在當前時框標出關鍵價位。',
+      id: 'tpl-r11-screenshot',
+      name: '圖表截圖解讀',
+      category: 'read',
+      pinned: false,
+      autoCapture: true,
+      body: '請結合我附上的這張 TradingView 圖表截圖與目前 K 線數據，解讀畫面中的價格結構、既有指標或繪圖的視覺狀態、關鍵多空分界與潛在風險，並給我具體的觀察重點。只分析，不要畫圖。',
     },
     {
-      id: 'tpl-clear',
-      name: '清空圖表繪圖',
-      body: '請幫我清除目前圖表上所有的繪圖物件，保留技術指標。',
+      id: 'tpl-r14-position-check',
+      name: '現有持倉診斷',
+      category: 'read',
+      pinned: false,
+      body: '請先讀取當前圖表 K 線與支撐壓力／ATR（compute_levels），協助診斷我目前的持倉（若我未補充方向與成本價，請先以目前結構分別列出「持有多單」與「持有空單」的處理建議）：給出關鍵結構保護位、移動停損參考價位、分批停利區間，以及何時應果斷離場的失效條件。只分析，不要畫圖。',
+    },
+
+    // ── B. 畫圖類（讀圖後直接畫在圖表上）──────────────────────
+    {
+      id: 'tpl-d1-sr-zones',
+      name: '支撐壓力區間',
+      category: 'draw',
+      pinned: true,
+      body: '請讀取當前圖表 K 線並計算關鍵支撐與壓力（compute_levels），使用 draw_batch 在圖表上畫出最重要的支撐區間與壓力區間（矩形 zone 附繁體中文標籤，搭配最關鍵水平線 hline），並簡要說明每個區間的依據與操作意義。',
+    },
+    {
+      id: 'tpl-d3-smc',
+      name: 'SMC 結構標記',
+      category: 'draw',
+      pinned: false,
+      body: '請對當前圖表執行 SMC 聰明錢結構分析（compute_smc），使用 draw_batch 在圖表上標出關鍵 BOS / CHoCH 結構點、未回補的 FVG 公允價值缺口與有效訂單塊（OB），加上精簡繁中標籤，並解讀目前機構訂單流方向。',
+    },
+    {
+      id: 'tpl-d4-fib-retrace',
+      name: '斐波那契回撤',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線找出近期最明確的主波段高低點，計算關鍵支撐壓力（compute_levels），使用 draw_fib 畫出斐波那契回撤，並指出 0.382 / 0.5 / 0.618 是否與關鍵支撐壓力重合、適合觀察回踩的價位帶。',
+    },
+    {
+      id: 'tpl-d6-long-pos',
+      name: '多單盈虧比倉位框',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線與支撐壓力／ATR（compute_levels），規劃一筆符合結構的做多計畫（盈虧比至少 1:2）：使用 draw_position 在圖表上畫出多單倉位框（標明進場價、結構停損與目標停利），並說明進場條件與失效價位；若目前結構明顯不適合做多，請先提醒風險再提供關鍵反轉參考位。',
+    },
+    {
+      id: 'tpl-d7-short-pos',
+      name: '空單盈虧比倉位框',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線與支撐壓力／ATR（compute_levels），規劃一筆符合結構的做空計畫（盈虧比至少 1:2）：使用 draw_position 在圖表上畫出空單倉位框（標明進場價、結構停損與目標停利），並說明進場條件與失效價位；若目前結構明顯不適合做空，請先提醒風險再提供關鍵轉弱參考位。',
+    },
+    {
+      id: 'tpl-d8-trend-channel',
+      name: '趨勢線／平行通道',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線辨識近期主要波段高低點，使用 create_multipoint_shape（trend_line 或 parallel_channel）在圖表上畫出當前最具參考價值的上升／下降趨勢線或平行通道，標記軌道支撐、壓力與跌破／突破的轉折位置，並提醒此連線僅供結構參考。',
+    },
+    {
+      id: 'tpl-d9-range-box',
+      name: '盤整箱型',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線判斷近期的盤整箱體區間，使用 draw_batch 在圖表上畫出盤整矩形箱體（zone）並標示箱體上緣突破參考線、下緣跌破參考線與箱體中軸（hline），最後說明高拋低吸與真突破確認的觀察重點。',
+    },
+    {
+      id: 'tpl-d10-liquidity',
+      name: '前高前低／流動性池',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線（若目前為短時框，可視需要切一次日線讀取前日高低點後切回原時框），找出前日／前週高低點與等高點（EQH）／等低點（EQL）等流動性集中區，使用 draw_batch 以水平線（hline）與標籤標在圖表上，並說明哪些位置容易發生掃停損插針。',
+    },
+    {
+      id: 'tpl-d12-atr-levels',
+      name: 'ATR 停損停利參考線',
+      category: 'draw',
+      pinned: false,
+      body: '請讀取當前圖表 K 線並計算 ATR(14)（compute_levels），以目前現價為基準，使用 draw_batch 畫出上下 1x ATR、1.5x ATR 與 2x ATR 的水平參考線（附繁中價位標籤），並說明不同風控風格（短線／波段）建議採用的停損與停利距離。',
+    },
+
+    // ── C. 常用組合類（多步驟工作流）──────────────────────────
+    {
+      id: 'tpl-c1-full-plan',
+      name: '完整盤面分析一鍵版',
+      category: 'combo',
+      pinned: true,
+      body: '請執行完整盤面分析一條龍：1) 先呼叫 clear_ai_drawings 清除舊的 AI 繪圖（不動我原本的繪圖）；2) 讀取 K 線並計算支撐壓力與動能（compute_levels）；3) 使用 draw_batch 畫出最重要的支撐壓力區間與符合結構的多／空盈虧比倉位框；4) 條列給出趨勢方向、進場／停損／停利計畫，以及哪個價位跌破或突破會讓觀點失效。',
+    },
+    {
+      id: 'tpl-c2-premarket-sop',
+      name: '開盤前檢查 SOP',
+      category: 'combo',
+      pinned: false,
+      body: '請執行開盤前檢查 SOP：1) 先呼叫 clear_ai_drawings 清除舊 AI 繪圖；2) 讀取目前 K 線與支撐壓力（compute_levels），標出前日／近期高低點與主要支撐壓力區；3) 用 draw_batch 畫出今日最關鍵的 3 個觀察價位與區間；4) 用條列整理今日開盤作戰地圖（偏多劇本、偏空劇本與觀望條件）。',
+    },
+    {
+      id: 'tpl-c3-mtf-scan',
+      name: '多時框共振掃描',
+      category: 'combo',
+      pinned: false,
+      body: '請執行多時框共振掃描（注意切換限流）：1) 記住當前時框；2) 切換至大時框（例如日線 D）讀取主趨勢與關鍵結構位；3) 視需要切至中時框（如 1 小時 60）確認回踩區；4) 切回原本時框，用 draw_batch 畫出大小時框共振的關鍵支撐壓力位，並總結多時框是否共振與操作建議。',
+    },
+    {
+      id: 'tpl-c4-fakeout',
+      name: '假突破／破底翻捕捉',
+      category: 'combo',
+      pinned: false,
+      body: '請檢查當前圖表近期是否出現假突破（上影線掃過前高後收回）或破底翻（下影線跌破前低後迅速收回）：讀取 K 線與關鍵結構（compute_levels、compute_smc），若有明確掃蕩反轉結構，用 draw_batch 標出被掃蕩的流動性區間並畫出反轉倉位框；若尚未出現明確訊號，則標出最可能發生假突破的上下關鍵價位與確認條件。',
+    },
+    {
+      id: 'tpl-c5-pullback-plan',
+      name: '順勢回踩掛單規劃',
+      category: 'combo',
+      pinned: false,
+      body: '請幫我做順勢回踩掛單規劃：1) 讀取 K 線與均線／支撐壓力（compute_levels）確認主趨勢方向；2) 抓近期主波段拉出斐波那契回撤（draw_fib）；3) 找出與 EMA 或支撐壓力重合的高勝率回踩接單區，用 draw_batch 標出掛單區間與順勢盈虧比倉位框（≥ 1:2）；4) 列出分批掛單價位、停損與失效條件。',
+    },
+    {
+      id: 'tpl-c6-pretrade-checklist',
+      name: '進場前檢查表',
+      category: 'combo',
+      pinned: false,
+      body: '請幫我執行下單前最後防線「進場前四關檢查表」：讀取當前圖表 K 線與技術數據（compute_levels、compute_smc），依序嚴格檢核 (1) 趨勢方向是否順勢、(2) 目前位置是否靠近支撐／壓力而非半山腰、(3) 潛在盈虧比是否達 1:2 以上、(4) 潛在風險與反向不利因素。每關標記「✅ 通過／⚠️ 留意／❌ 未過」，最後給出明確結論（「可規劃進場」或「建議觀望」）。只分析，不要畫圖。',
     },
   ],
   pine: [
@@ -290,17 +428,73 @@ export async function savePreferences(patch) {
   return next;
 }
 
+function normalizeTemplate(tpl, mode) {
+  const validCat = mode === 'pine'
+    ? 'custom'
+    : (TEMPLATE_CATEGORIES[tpl?.category] ? tpl.category : 'custom');
+  return {
+    id: String(tpl?.id || ''),
+    name: String(tpl?.name || '未命名範本'),
+    body: String(tpl?.body || ''),
+    category: validCat,
+    pinned: Boolean(tpl?.pinned),
+    ...(tpl?.autoCapture ? { autoCapture: true } : {}),
+  };
+}
+
 export async function getTemplates(mode) {
-  const key = mode === 'pine' ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
-  const data = await chrome.storage.local.get(key);
-  const list = data?.[key];
-  if (Array.isArray(list) && list.length > 0) return list;
-  return DEFAULT_TEMPLATES[mode === 'pine' ? 'pine' : 'copilot'];
+  const isPine = mode === 'pine';
+  const key = isPine ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
+  const keysToRead = isPine ? [key] : [key, STORAGE_KEYS.TEMPLATES_COPILOT_VER];
+  const data = await chrome.storage.local.get(keysToRead);
+  const rawList = data?.[key];
+
+  if (isPine) {
+    if (Array.isArray(rawList) && rawList.length > 0) {
+      return rawList.map((t) => normalizeTemplate(t, 'pine'));
+    }
+    return DEFAULT_TEMPLATES.pine.map((t) => normalizeTemplate(t, 'pine'));
+  }
+
+  const savedVer = Number(data?.[STORAGE_KEYS.TEMPLATES_COPILOT_VER] || 0);
+  const defaults = DEFAULT_TEMPLATES.copilot.map((t) => normalizeTemplate(t, 'copilot'));
+
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    if (savedVer < CURRENT_COPILOT_TEMPLATES_VER) {
+      await chrome.storage.local.set({ [STORAGE_KEYS.TEMPLATES_COPILOT_VER]: CURRENT_COPILOT_TEMPLATES_VER });
+    }
+    return defaults;
+  }
+
+  // 舊版升級一次性遷移：保留使用者自訂範本並補齊新版內建範本
+  if (savedVer < CURRENT_COPILOT_TEMPLATES_VER) {
+    const customExisting = rawList
+      .filter((t) => t && !LEGACY_COPILOT_TEMPLATE_IDS.has(t.id))
+      .map((t) => normalizeTemplate(t, 'copilot'));
+    const existingIds = new Set(customExisting.map((t) => t.id));
+    const merged = [
+      ...customExisting,
+      ...defaults.filter((t) => !existingIds.has(t.id)),
+    ].slice(0, 60);
+    await chrome.storage.local.set({
+      [key]: merged,
+      [STORAGE_KEYS.TEMPLATES_COPILOT_VER]: CURRENT_COPILOT_TEMPLATES_VER,
+    });
+    return merged;
+  }
+
+  return rawList.map((t) => normalizeTemplate(t, 'copilot'));
 }
 
 export async function saveTemplates(mode, list) {
-  const key = mode === 'pine' ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
-  await chrome.storage.local.set({ [key]: list.slice(0, 30) });
+  const isPine = mode === 'pine';
+  const key = isPine ? STORAGE_KEYS.TEMPLATES_PINE : STORAGE_KEYS.TEMPLATES_COPILOT;
+  const normalized = list.slice(0, 60).map((t) => normalizeTemplate(t, isPine ? 'pine' : 'copilot'));
+  const payload = { [key]: normalized };
+  if (!isPine) {
+    payload[STORAGE_KEYS.TEMPLATES_COPILOT_VER] = CURRENT_COPILOT_TEMPLATES_VER;
+  }
+  await chrome.storage.local.set(payload);
 }
 
 export async function getSessions() {
