@@ -328,66 +328,6 @@ body {
   font-size: calc(var(--cp-ui-font-size, 12px) + 0.5px);
 }
 
-.cp-welcome-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 6px 10px 2px;
-}
-
-.cp-welcome-title {
-  font-size: calc(var(--cp-chat-font-size, 13px) + 2px);
-  font-weight: 700;
-  color: var(--cp-text);
-  margin-bottom: 5px;
-}
-
-.cp-welcome-sub {
-  font-size: calc(var(--cp-chat-font-size, 13px) - 1px);
-  color: var(--cp-text-secondary);
-  max-width: 300px;
-  line-height: 1.55;
-}
-
-.cp-starters {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 7px;
-}
-
-.cp-starter-card {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--cp-border);
-  background: var(--cp-surface);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, transform 0.1s;
-  font-family: inherit;
-}
-
-.cp-starter-card:hover {
-  border-color: var(--cp-primary-border);
-  background: var(--cp-surface-2);
-}
-
-.cp-starter-tag {
-  font-size: calc(var(--cp-chat-font-size, 13px) - 2px);
-  font-weight: 700;
-  color: var(--cp-primary);
-  letter-spacing: 0.03em;
-}
-
-.cp-starter-text {
-  font-size: calc(var(--cp-chat-font-size, 13px) - 0.5px);
-  color: var(--cp-text);
-  line-height: 1.45;
-}
-
 /* ── 對話訊息列表 ───────────────────────────────────────── */
 .cp-messages {
   display: flex;
@@ -407,26 +347,41 @@ body {
   gap: 7px;
 }
 
-.cp-msg-save-tpl-btn {
+.cp-msg-acts {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.cp-msg-act-btn {
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
   color: var(--cp-text-muted);
-  font-size: calc(var(--cp-ui-font-size, 12px) - 1.5px);
-  padding: 2px 7px;
-  border-radius: 999px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
 
-.cp-msg-save-tpl-btn:hover {
+.cp-msg-act-btn:hover:not(:disabled) {
   color: var(--cp-primary);
   border-color: var(--cp-primary-border, rgba(41, 98, 255, 0.25));
   background: var(--cp-primary-soft, rgba(41, 98, 255, 0.08));
 }
 
-.cp-msg-save-tpl-btn.saved {
+.cp-msg-act-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cp-msg-act-btn.done {
   color: var(--cp-ok, #16a34a);
 }
 

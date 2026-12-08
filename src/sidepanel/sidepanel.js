@@ -29,52 +29,11 @@ import { runAgentTurn } from '../lib/agent.js';
 import { buildTranscriptToPinePrompt } from '../lib/prompts.js';
 import { renderMarkdown, escapeHtml } from '../lib/markdown.js';
 
-const STARTERS = {
-  copilot: [
-    {
-      tag: '全盤解析 + 秒畫線',
-      prompt: '請讀取當前圖表 K 線，計算關鍵支撐與壓力區間並直接畫在圖表上，接著給我結構分析、進出場價位、盈虧比倉位框與觀點失效價位。',
-    },
-    {
-      tag: '支撐壓力區間',
-      prompt: '幫我標出這張圖表最重要的支撐區與壓力區（附繁體中文標籤），並說明每個位置為何關鍵。',
-    },
-    {
-      tag: 'SMC 聰明錢結構',
-      prompt: '執行 SMC 結構分析：找出目前的 BOS / CHoCH 結構突破點與尚未回補的 FVG 公允價值缺口，直接畫在圖表上。',
-    },
-    {
-      tag: '斐波那契回撤',
-      prompt: '讀取近期主要波段高低點，幫我在圖上畫出斐波那契回撤（Fibonacci），並指出 0.5 與 0.618 是否與支撐壓力重合。',
-    },
-    {
-      tag: '新增常用指標',
-      prompt: '幫我在圖表加上 EMA 20、EMA 50 與 RSI 指標，並讀取目前的指標數值解讀多空強弱。',
-    },
-  ],
-  pine: [
-    {
-      tag: '趨勢突破策略',
-      prompt: '請用 Pine Script v6 寫一個「前日高低點突破 + ATR 移動停損停利」策略（strategy），確保只在收盤確認不重繪，並附帶可調輸入參數。',
-    },
-    {
-      tag: '雙均線 + RSI 濾網',
-      prompt: '請用 Pine Script v6 寫一個 EMA 9 / 21 交叉策略，搭配 200 EMA 趨勢過濾與 RSI 避免追高殺低，並繪製清楚的進出場訊號。',
-    },
-    {
-      tag: 'SMC 指標開發',
-      prompt: '請用 Pine Script v6 寫一個自動標記波段高低點與未回補 FVG（公允價值缺口）方框的圖表疊加指標（indicator）。',
-    },
-    {
-      tag: '修復編輯器紅字',
-      prompt: '請讀取我目前在 Pine 編輯器裡打開的程式碼與編譯錯誤，幫我修復所有錯誤並載入回編輯器。',
-    },
-    {
-      tag: '健檢現有腳本',
-      prompt: '請讀取我目前 Pine 編輯器中的腳本，檢查是否有未來函數、重繪（Repainting）風險或邏輯問題，並提供優化建議。',
-    },
-  ],
-};
+// ── 訊息操作列圖示（S3 存成範本 / C1 複製 / R1 重新生成）──────
+const ICON_MSG_SAVE = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+const ICON_MSG_COPY = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+const ICON_MSG_REGEN = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 3v5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ICON_MSG_CHECK = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ── 應用全域狀態 ─────────────────────────────────────────────
 let apiConfig = null;
@@ -109,6 +68,8 @@ let editingTemplateId = null;
 let draggingTemplateId = null;
 let activeTemplateCategory = 'pinned';
 let templateSearchQuery = '';
+let historySearchQuery = '';
+let historySymbolFilter = 'all';
 let currentWindowId = null;
 
 // 語音辨識狀態
@@ -284,6 +245,9 @@ const el = {
   historyDrawer: document.getElementById('cp-history-drawer'),
   clearHistoryBtn: document.getElementById('cp-clear-history-btn'),
   closeHistoryBtn: document.getElementById('cp-close-history-btn'),
+  historySymChips: document.getElementById('cp-history-sym-chips'),
+  historySearchInput: document.getElementById('cp-history-search-input'),
+  historySearchClear: document.getElementById('cp-history-search-clear'),
   historyList: document.getElementById('cp-history-list'),
 };
 
@@ -1231,15 +1195,20 @@ function renderMessages() {
   el.messages.innerHTML = uiMessages
     .map((m) => {
       if (m.role === 'user') {
-        const saveTplBtnHtml = m.text && m.text.trim()
-          ? `<button type="button" class="cp-msg-save-tpl-btn" data-save-msg-tpl="${m.id}" title="將這則指令存成常用範本">＋ 存成範本</button>`
-          : '';
+        const hasText = Boolean(m.text && m.text.trim());
+        const userActsHtml = `
+          <div class="cp-msg-acts">
+            ${hasText ? `<button type="button" class="cp-msg-act-btn" data-save-msg-tpl="${m.id}" title="存成常用範本" aria-label="存成常用範本">${ICON_MSG_SAVE}</button>` : ''}
+            ${hasText ? `<button type="button" class="cp-msg-act-btn" data-copy-msg="${m.id}" title="複製訊息" aria-label="複製訊息">${ICON_MSG_COPY}</button>` : ''}
+            <button type="button" class="cp-msg-act-btn" data-regen-msg="${m.id}" ${isGenerating ? 'disabled' : ''} title="重新生成回覆" aria-label="重新生成回覆">${ICON_MSG_REGEN}</button>
+          </div>
+        `;
         return `
           <article class="cp-msg" data-id="${m.id}">
             <div class="cp-msg-head">
               ${buildUserAvatarHtml(prefs.userAvatar, prefs.userName)}
               <span class="cp-msg-who">${escapeHtml(getUserDisplayName(prefs.userName))}</span>
-              ${saveTplBtnHtml}
+              ${userActsHtml}
             </div>
             ${m.image ? `<img src="${m.image}" class="cp-msg-img" alt="附圖" />` : ''}
             ${
@@ -1322,11 +1291,18 @@ function renderMessages() {
           ? `<div class="cp-ai-body">${renderMarkdown(m.text)}</div>`
           : '';
 
+      const aiCopyHtml = !m.streaming && m.text && m.text.trim()
+        ? `<div class="cp-msg-acts">
+             <button type="button" class="cp-msg-act-btn" data-copy-msg="${m.id}" title="複製整則回覆" aria-label="複製整則回覆">${ICON_MSG_COPY}</button>
+           </div>`
+        : '';
+
       return `
         <article class="cp-msg" data-id="${m.id}">
           <div class="cp-msg-head">
             <img src="icons/logo.png" class="cp-msg-avatar" width="20" height="20" alt="" />
             <span class="cp-msg-who">ChartPilot</span>
+            ${aiCopyHtml}
           </div>
           ${liveBar}
           ${bodyHtml}
@@ -1572,6 +1548,36 @@ function stopGeneration() {
   if (activeAbortController) {
     activeAbortController.abort();
   }
+}
+
+async function regenerateFromUserMessage(msgId) {
+  if (isGenerating) return;
+  const idx = uiMessages.findIndex((m) => m.id === msgId && m.role === 'user');
+  if (idx < 0) return;
+  const target = uiMessages[idx];
+  const promptText = target.text || '';
+  const promptImage = target.image || null;
+  if (!promptText && !promptImage) return;
+
+  // 截斷該則提問與其後的回覆，並重建對齊的 llmHistory
+  const priorMsgs = uiMessages.slice(0, idx);
+  uiMessages = priorMsgs;
+  llmHistory = [];
+  for (const m of priorMsgs) {
+    if (m.role === 'user') {
+      llmHistory.push({
+        role: 'user',
+        text: m.text || '',
+        image: m.image || undefined,
+      });
+    } else if (m.role === 'ai' && !m.failed && m.text) {
+      llmHistory.push({
+        role: 'assistant',
+        text: m.text,
+      });
+    }
+  }
+  await sendUserMessage(promptText, promptImage ? { overrideImage: promptImage } : {});
 }
 
 function startNewChat() {
@@ -1980,24 +1986,76 @@ function inferSessionLastSymbol(s) {
 }
 
 async function openHistoryDrawer() {
+  historySearchQuery = '';
+  historySymbolFilter = 'all';
+  if (el.historySearchInput) el.historySearchInput.value = '';
+  if (el.historySearchClear) el.historySearchClear.hidden = true;
   await renderHistoryList();
   el.historyDrawer.hidden = false;
 }
 
 async function renderHistoryList() {
   const sessions = await getSessions();
+  const enriched = sessions.map((s) => {
+    const lastSym = inferSessionLastSymbol(s);
+    const shortSym = lastSym ? shortSymbol(lastSym) : '';
+    return { s, lastSym, shortSym };
+  });
+
+  // 動態產生商品篩選膠囊（全部 + 各不重複商品）
+  const uniqueSyms = [];
+  const seenSyms = new Set();
+  for (const item of enriched) {
+    if (item.shortSym && !seenSyms.has(item.shortSym)) {
+      seenSyms.add(item.shortSym);
+      uniqueSyms.push(item.shortSym);
+    }
+  }
+  if (historySymbolFilter !== 'all' && !seenSyms.has(historySymbolFilter)) {
+    historySymbolFilter = 'all';
+  }
+  if (el.historySymChips) {
+    if (uniqueSyms.length > 0) {
+      el.historySymChips.hidden = false;
+      el.historySymChips.innerHTML = [
+        `<button type="button" class="cp-tpl-tab ${historySymbolFilter === 'all' ? 'active' : ''}" data-his-sym="all" role="tab" aria-selected="${historySymbolFilter === 'all'}">全部</button>`,
+        ...uniqueSyms.map((sym) => {
+          const active = historySymbolFilter === sym;
+          return `<button type="button" class="cp-tpl-tab ${active ? 'active' : ''}" data-his-sym="${escapeHtml(sym)}" role="tab" aria-selected="${active}">${escapeHtml(sym)}</button>`;
+        }),
+      ].join('');
+    } else {
+      el.historySymChips.hidden = true;
+      el.historySymChips.innerHTML = '';
+    }
+  }
+
+  const query = historySearchQuery.trim().toLowerCase();
+  const filtered = enriched.filter(({ s, lastSym, shortSym }) => {
+    if (historySymbolFilter !== 'all' && shortSym !== historySymbolFilter) return false;
+    if (!query) return true;
+    const titleMatch = (s.title || '').toLowerCase().includes(query);
+    const symMatch = lastSym.toLowerCase().includes(query) || shortSym.toLowerCase().includes(query);
+    const modeMatch = (s.mode === 'pine' ? 'pine 工作室' : '圖表 copilot').includes(query);
+    const msgMatch = Array.isArray(s.uiMessages) && s.uiMessages.some((m) => (m?.text || '').toLowerCase().includes(query));
+    return titleMatch || symMatch || modeMatch || msgMatch;
+  });
+
   el.historyList.innerHTML = '';
   if (sessions.length === 0) {
     el.historyList.innerHTML = '<div class="cp-empty-note">目前尚無儲存的對話紀錄。</div>';
     return;
   }
+  if (filtered.length === 0) {
+    el.historyList.innerHTML = '<div class="cp-empty-note">找不到符合條件的歷史對話，請調整商品篩選或搜尋關鍵字。</div>';
+    return;
+  }
 
-  for (const s of sessions) {
+  for (const { s, lastSym, shortSym } of filtered) {
     const item = document.createElement('div');
     item.className = 'cp-drawer-item';
     const dateStr = s.updatedAt ? new Date(s.updatedAt).toLocaleString('zh-TW', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const lastSym = inferSessionLastSymbol(s);
-    const symMeta = lastSym ? ` · ${escapeHtml(shortSymbol(lastSym))}` : '';
+    const symMeta = shortSym ? ` · ${escapeHtml(shortSym)}` : '';
     item.innerHTML = `
       <div class="cp-drawer-item-top">
         <span class="cp-drawer-item-title">${escapeHtml(s.title || '未命名對話')}</span>
@@ -2454,6 +2512,32 @@ function bindEvents() {
 
   el.historyBtn.addEventListener('click', () => void openHistoryDrawer());
   el.closeHistoryBtn.addEventListener('click', () => { el.historyDrawer.hidden = true; });
+  if (el.historySymChips) {
+    el.historySymChips.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-his-sym]');
+      if (!btn) return;
+      historySymbolFilter = btn.getAttribute('data-his-sym') || 'all';
+      void renderHistoryList();
+    });
+  }
+  if (el.historySearchInput) {
+    el.historySearchInput.addEventListener('input', () => {
+      historySearchQuery = el.historySearchInput.value;
+      if (el.historySearchClear) el.historySearchClear.hidden = !historySearchQuery;
+      void renderHistoryList();
+    });
+  }
+  if (el.historySearchClear) {
+    el.historySearchClear.addEventListener('click', () => {
+      historySearchQuery = '';
+      if (el.historySearchInput) {
+        el.historySearchInput.value = '';
+        el.historySearchInput.focus();
+      }
+      el.historySearchClear.hidden = true;
+      void renderHistoryList();
+    });
+  }
   el.clearHistoryBtn.addEventListener('click', async () => {
     if (confirm('確定要清空所有本機歷史對話紀錄嗎？')) {
       await clearAllSessions();
@@ -2583,7 +2667,7 @@ function bindEvents() {
     else void sendUserMessage();
   });
 
-  // 訊息區委派點擊：複製程式碼、載入至編輯器、展開／收合執行細節
+  // 訊息區委派點擊：存成範本、複製整則訊息、重新生成、複製程式碼、載入至編輯器、展開／收合執行細節
   el.messages.addEventListener('click', async (e) => {
     const saveMsgTplBtn = e.target.closest('[data-save-msg-tpl]');
     if (saveMsgTplBtn) {
@@ -2594,9 +2678,13 @@ function bindEvents() {
       const list = await getTemplates(activeMode);
       const exists = list.find((t) => t.body.trim() === body);
       if (exists) {
-        saveMsgTplBtn.textContent = '✓ 已在範本中';
-        saveMsgTplBtn.classList.add('saved');
+        saveMsgTplBtn.innerHTML = ICON_MSG_CHECK;
+        saveMsgTplBtn.classList.add('done');
         showDrawToast(`此指令已存在於範本：「${exists.name}」`, 'warn');
+        setTimeout(() => {
+          saveMsgTplBtn.innerHTML = ICON_MSG_SAVE;
+          saveMsgTplBtn.classList.remove('done');
+        }, 1500);
         return;
       }
       const firstLine = body.split(/\r?\n/)[0].trim();
@@ -2610,9 +2698,40 @@ function bindEvents() {
       }, ...list];
       await saveTemplates(activeMode, next);
       await renderTemplatesList();
-      saveMsgTplBtn.textContent = '✓ 已存範本';
-      saveMsgTplBtn.classList.add('saved');
+      saveMsgTplBtn.innerHTML = ICON_MSG_CHECK;
+      saveMsgTplBtn.classList.add('done');
       showDrawToast(`✓ 已存成常用範本：「${autoTitle}」`, 'ok');
+      setTimeout(() => {
+        saveMsgTplBtn.innerHTML = ICON_MSG_SAVE;
+        saveMsgTplBtn.classList.remove('done');
+      }, 1500);
+      return;
+    }
+
+    const copyMsgBtn = e.target.closest('[data-copy-msg]');
+    if (copyMsgBtn) {
+      const id = copyMsgBtn.getAttribute('data-copy-msg');
+      const msg = uiMessages.find((m) => m.id === id);
+      const text = (msg?.text || '').trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyMsgBtn.innerHTML = ICON_MSG_CHECK;
+        copyMsgBtn.classList.add('done');
+        setTimeout(() => {
+          copyMsgBtn.innerHTML = ICON_MSG_COPY;
+          copyMsgBtn.classList.remove('done');
+        }, 1500);
+      } catch {
+        showDrawToast('無法存取剪貼簿，請手動選取複製。', 'err');
+      }
+      return;
+    }
+
+    const regenMsgBtn = e.target.closest('[data-regen-msg]');
+    if (regenMsgBtn) {
+      const id = regenMsgBtn.getAttribute('data-regen-msg');
+      if (id) void regenerateFromUserMessage(id);
       return;
     }
 

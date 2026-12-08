@@ -730,6 +730,20 @@
           <button type="button" id="cp-close-history-btn" class="cp-icon-btn" aria-label="關閉歷史紀錄">✕</button>
         </div>
       </div>
+      <!-- 歷史對話搜尋與依商品篩選 -->
+      <div class="cp-tpl-toolbar">
+        <div id="cp-history-sym-chips" class="cp-tpl-tabs" role="tablist" aria-label="依商品篩選"></div>
+        <div class="cp-tpl-search-wrap">
+          <input
+            type="search"
+            id="cp-history-search-input"
+            class="cp-input cp-tpl-search-input"
+            placeholder="搜尋歷史對話標題、內容或商品代號…"
+            autocomplete="off"
+          />
+          <button type="button" id="cp-history-search-clear" class="cp-tpl-search-clear" hidden aria-label="清除搜尋">✕</button>
+        </div>
+      </div>
       <div id="cp-history-list" class="cp-drawer-list"></div>
     </div>
   </div>
