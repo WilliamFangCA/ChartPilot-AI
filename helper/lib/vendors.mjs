@@ -39,6 +39,8 @@ export function cleanEnv(base = process.env, extra = {}) {
 export function classify(text, status) {
   const t = String(text ?? '');
   const st = Number(status);
+  // Anthropic usage-policy classifier, e.g. "API Error: Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup)"
+  if (/safeguards? flagged|anthropic\.com\/legal\/aup/i.test(t)) return 'SAFEGUARD_FLAGGED';
   if (
     /rate.?limit|usage limit|session limit|weekly limit|(?:5-hour|hourly|daily|weekly|session|usage) limit|quota|\b429\b|billing_error|too many requests/i.test(t) ||
     st === 429
@@ -72,6 +74,8 @@ export function messageFor(code, vendor, extra = '') {
       return `此帳號無法使用所選模型，請在設定中改選其他模型或留空使用預設值。`;
     case 'BUILTIN_TOOL_BLOCKED':
       return `${v} 嘗試使用內建工具${extra ? `（${extra}）` : ''}，為了安全已中止本次分析。`;
+    case 'SAFEGUARD_FLAGGED':
+      return `${v} 的安全機制擋下了這則訊息（可能是誤判）。`;
     case 'TIMEOUT':
       return `${v} 執行逾時，已中止本次分析。`;
     case 'BAD_REQUEST':
@@ -275,6 +279,13 @@ const claude = {
       if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') {
         const bad = checkClaudeTool(ev.content_block.name, st);
         if (bad) out.push(bad);
+        // 進度：模型開始產生工具參數（例如整份 Pine 程式碼），這段期間沒有文字輸出
+        st.toolName = String(ev.content_block.name ?? '').replace(`mcp__${MCP_SERVER}__`, '');
+        st.toolChars = 0;
+        out.push({ type: 'progress', stage: 'tool_input', name: st.toolName, chars: 0 });
+      } else if (ev.type === 'content_block_start' && /thinking/.test(String(ev.content_block?.type ?? ''))) {
+        // 進度：思考區塊開始（有些模型不回傳思考文字，只有這個訊號）
+        out.push({ type: 'progress', stage: 'thinking' });
       }
       if (ev.type === 'content_block_delta') {
         const d = ev.delta ?? {};
@@ -283,6 +294,9 @@ const claude = {
           out.push({ type: 'textDelta', text: d.text });
         } else if (d.type === 'thinking_delta' && d.thinking) {
           out.push({ type: 'thinkingDelta', text: d.thinking });
+        } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') {
+          st.toolChars = (st.toolChars ?? 0) + d.partial_json.length;
+          out.push({ type: 'progress', stage: 'tool_input', name: st.toolName ?? '', chars: st.toolChars });
         }
       }
       return out;

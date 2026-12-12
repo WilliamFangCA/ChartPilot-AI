@@ -27,6 +27,11 @@ test('A4 classify: first match wins', () => {
   t('something else broke', undefined, 'CLI_ERROR');
   t('', undefined, 'CLI_ERROR');
   t('usage limit and not logged in', undefined, 'QUOTA'); // QUOTA before NOT_SIGNED_IN
+  t(
+    "API Error: Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup). It looked like a request for Claude's internal reasoning. Asking for its thinking, a context dump or a session transcript can trigger this.",
+    400,
+    'SAFEGUARD_FLAGGED',
+  );
 });
 
 test('vendor table has claude, codex and agy only (no "gemini" vendor name)', () => {
@@ -166,4 +171,24 @@ test('A10 test with vendor gemini -> testResult BAD_REQUEST', async () => {
   assert.equal(r.type, 'testResult');
   assert.equal(r.ok, false);
   assert.equal(r.code, 'BAD_REQUEST');
+});
+
+test('claude parseEvent: progress for thinking start and tool input streaming', () => {
+  const v = VENDORS.claude;
+  const st = v.newState({ hasTools: true, toolNames: ['pine_set_script'] });
+  const ev = (event) => v.parseEvent({ type: 'stream_event', event }, st);
+  ev({ type: 'message_start', message: { id: 'm1' } });
+  assert.deepEqual(ev({ type: 'content_block_start', content_block: { type: 'thinking' } }), [{ type: 'progress', stage: 'thinking' }]);
+  assert.deepEqual(
+    ev({ type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__chartpilot__pine_set_script' } }),
+    [{ type: 'progress', stage: 'tool_input', name: 'pine_set_script', chars: 0 }]
+  );
+  assert.deepEqual(
+    ev({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"code":"//@v' } }),
+    [{ type: 'progress', stage: 'tool_input', name: 'pine_set_script', chars: 13 }]
+  );
+  assert.deepEqual(
+    ev({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '6"}' } }),
+    [{ type: 'progress', stage: 'tool_input', name: 'pine_set_script', chars: 16 }]
+  );
 });

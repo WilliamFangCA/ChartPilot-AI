@@ -1291,6 +1291,85 @@ body {
   line-height: 1.4;
 }
 
+.cp-update-btn {
+  border: 1px solid var(--cp-border-strong);
+  background: var(--cp-surface);
+  color: var(--cp-text-secondary);
+  border-radius: 999px;
+  padding: 2px 8px;
+  line-height: 1.4;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.cp-update-btn:hover:not(:disabled) {
+  background: var(--cp-surface-hover);
+  color: var(--cp-text);
+  border-color: var(--cp-primary);
+}
+.cp-update-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cp-update-notice {
+  margin: 10px 14px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--cp-border-strong);
+  background: var(--cp-surface-2);
+  color: var(--cp-text);
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  line-height: 1.5;
+}
+.cp-update-notice[hidden] {
+  display: none;
+}
+.cp-update-notice.is-new {
+  border-color: var(--cp-primary-border);
+  background: var(--cp-primary-soft);
+}
+.cp-update-notice.is-error {
+  border-color: var(--cp-warn-border);
+  background: var(--cp-warn-soft);
+}
+.cp-update-notice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-weight: 600;
+}
+.cp-update-notice-link {
+  color: var(--cp-primary);
+  font-weight: 700;
+  text-decoration: underline;
+}
+.cp-update-notice-hint {
+  margin-top: 3px;
+  color: var(--cp-text-secondary);
+  font-weight: 400;
+}
+
+/* 有新版本時，標題列設定（齒輪）按鈕右上角的小圓點 */
+.cp-icon-btn.has-update {
+  position: relative;
+}
+.cp-icon-btn.has-update::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cp-bear);
+  box-shadow: 0 0 0 1.5px var(--cp-surface);
+  pointer-events: none;
+}
+
 .cp-modal-body {
   padding: 14px;
   overflow-y: auto;
@@ -2580,4 +2659,10 @@ html[data-minimal="true"] .cp-send-btn svg {
   min-height: 72px;
   font-family: inherit;
   line-height: 1.5;
+}
+
+/* 生成中的已耗時 */
+.cp-live-elapsed {
+  color: var(--cp-text-muted, #8a8f98);
+  font-variant-numeric: tabular-nums;
 }

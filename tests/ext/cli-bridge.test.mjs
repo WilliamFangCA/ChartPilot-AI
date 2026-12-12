@@ -79,9 +79,11 @@ test('B4 start message per P2; callbacks in message order; toolResult echoes cal
     ['phase', '啟動本機 CLI'],
     ['phase', 'AI 思考中'],
     ['think', 'hmm '],
+    ['phase', 'AI 深度思考中（已思考 4 字）'], // throttled (700 ms): the 2nd delta emits no phase
     ['think', 'ok'],
     ['text', '先讀 K 線。'],
     ['toolStart', { id: 'call-1', name: 'get_ohlcv_bars', label: 'L:get_ohlcv_bars', args: { n: 5 } }],
+    ['phase', 'AI 根據工具結果繼續處理'], // forced right after the tool result
     ['toolEnd', { id: 'call-1', name: 'get_ohlcv_bars', label: 'L:get_ohlcv_bars', status: 'ok', result: { bars: [1, 2] } }],
     ['text', '\n\n'],
     ['text', '完成。'],

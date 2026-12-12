@@ -60,6 +60,8 @@ const CLI_ERROR_HELP = {
   QUOTA: '額度用完或被限流，請稍後再試，或改用 API 金鑰',
   MODEL_UNAVAILABLE: '此帳號不能用「{model}」，請改選其他模型',
   BUILTIN_TOOL_BLOCKED: '偵測到 CLI 內建工具，已中止，請重新提問',
+  SAFEGUARD_FLAGGED:
+    '{v} 的安全機制擋下了這則訊息（常見誤判：貼上的內容含 AI 的思考過程或整段對話紀錄）。這則提問已從對話記憶移除，請刪掉這類內容、換個說法重試；仍被擋就按右上「＋」開新對話',
   TIMEOUT: '逾時，請縮小問題範圍或降低推理強度',
   HELPER_MISSING: '尚未安裝 helper，請照設定內的教學執行 install.ps1',
   HELPER_FORBIDDEN: '此擴充功能 ID 未被 helper 授權，請用目前的 ID 重跑 install.ps1',
@@ -232,6 +234,15 @@ export function runCliToolLoop({
       onTextDelta?.(s);
     };
 
+    // 進度顯示：最多每 700 ms 更新一次側欄階段文字（force 時立即更新）
+    let lastPhaseAt = 0;
+    const showPhase = (label, force = false) => {
+      const now = Date.now();
+      if (!force && now - lastPhaseAt < 700) return;
+      lastPhaseAt = now;
+      onPhase?.(label);
+    };
+
     const handle = async (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.turnId && msg.turnId !== turnId) return;
@@ -257,6 +268,18 @@ export function runCliToolLoop({
           const delta = String(msg.text ?? '');
           thinking += delta;
           onThinkingDelta?.(delta);
+          showPhase(`AI 深度思考中（已思考 ${thinking.length.toLocaleString()} 字）`);
+          break;
+        }
+        case 'progress': {
+          // helper 的進度訊號：模型正在思考或正在產生工具參數（例如整份 Pine 程式碼）
+          if (msg.stage === 'thinking') {
+            showPhase('AI 深度思考中', true);
+          } else if (msg.stage === 'tool_input') {
+            const label = msg.name ? (getLabel ? getLabel(msg.name) : msg.name) : '工具參數';
+            const n = Number(msg.chars) || 0;
+            showPhase(`正在產生「${label}」內容${n ? `（已產生 ${n.toLocaleString()} 字元）` : ''}`, n === 0);
+          }
           break;
         }
         case 'toolCall': {
@@ -276,6 +299,7 @@ export function runCliToolLoop({
             toolBusy = false;
           }
           const packed = packToolResult(out);
+          showPhase('AI 根據工具結果繼續處理', true);
           onToolEnd?.({ id: callId, name, label, status: packed.status, result: packed.result });
           if (!finished) post({ type: 'toolResult', turnId, callId, isError: packed.isError, result: packed.wire });
           break;

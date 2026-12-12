@@ -32,6 +32,7 @@ const FATAL_CODES = new Set([
   'MODEL_UNAVAILABLE',
   'CLI_MISSING',
   'EXT_RELOAD_NEEDED',
+  'SAFEGUARD_FLAGGED', // 同一段提示詞重送只會一再被擋
 ]);
 
 /** 自動監控期間禁止 AI 切換商品／時框（避免使用者眼前的圖表一直跳） */

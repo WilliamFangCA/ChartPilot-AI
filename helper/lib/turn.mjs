@@ -294,6 +294,15 @@ export class Turn {
       if (m.type === 'textDelta' || m.type === 'thinkingDelta') {
         if (m.type === 'textDelta') this.sawText = true;
         for (const part of splitText(m.text)) this._send({ type: m.type, turnId: this.turnId, text: part });
+      } else if (m.type === 'progress') {
+        // 進度訊號：階段改變立即送出，同一階段最多每 500 ms 送一次
+        const key = `${m.stage}:${m.name ?? ''}`;
+        const now = Date.now();
+        if (key !== this.progressKey || now - (this.progressAt ?? 0) >= 500) {
+          this.progressKey = key;
+          this.progressAt = now;
+          this._send({ type: 'progress', turnId: this.turnId, stage: m.stage, name: m.name ?? '', chars: m.chars ?? 0 });
+        }
       } else if (m.type === 'done' || m.type === 'error') {
         this.finish(m);
       }

@@ -320,9 +320,19 @@
         <div class="cp-modal-header">
           <h2 id="cp-settings-modal-title">系統與個人設定</h2>
           <div class="cp-modal-header-right">
-            <span id="cp-settings-version" class="cp-version-badge">v1.5.0</span>
+            <span id="cp-settings-version" class="cp-version-badge">v-</span>
+            <button type="button" id="cp-check-update-btn" class="cp-update-btn" title="檢查是否有新版本">檢查更新</button>
             <button type="button" id="cp-settings-close-btn" class="cp-icon-btn" aria-label="關閉設定視窗">✕</button>
           </div>
+        </div>
+
+        <!-- 更新檢查結果（有新版本 / 手動檢查回饋） -->
+        <div id="cp-update-notice" class="cp-update-notice" role="status" hidden>
+          <div class="cp-update-notice-line">
+            <span id="cp-update-notice-text"></span>
+            <a id="cp-update-notice-link" class="cp-update-notice-link" href="#" target="_blank" rel="noopener noreferrer" hidden>前往下載</a>
+          </div>
+          <div id="cp-update-notice-hint" class="cp-update-notice-hint" hidden>下載解壓縮後覆蓋原資料夾，再到 chrome://extensions 按重新載入</div>
         </div>
 
         <!-- 設定分類分頁 -->

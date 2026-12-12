@@ -43,6 +43,7 @@ import {
 import { buildTranscriptToPinePrompt } from '../lib/prompts.js';
 import { renderMarkdown, escapeHtml } from '../lib/markdown.js';
 import { initLearningPanel } from './learning-panel.js';
+import { getUpdateStatus } from '../lib/update-check.js';
 
 // ── 訊息操作列圖示（S3 存成範本 / C1 複製 / R1 重新生成）──────
 const ICON_MSG_SAVE = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
@@ -100,6 +101,20 @@ function formatDuration(ms) {
   const sec = (ms / 1000).toFixed(1);
   return ms < 60000 ? `${sec} 秒` : `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒`;
 }
+
+// 生成中的已耗時（整秒），讓長時間思考時使用者看得到仍在進行
+function formatElapsed(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  return t < 60 ? `已 ${t} 秒` : `已 ${Math.floor(t / 60)} 分 ${t % 60} 秒`;
+}
+
+// 每秒只更新耗時文字，不重繪整個訊息列表
+setInterval(() => {
+  for (const node of document.querySelectorAll('.cp-live-elapsed[data-started]')) {
+    const started = Number(node.dataset.started);
+    if (started) node.textContent = formatElapsed(Date.now() - started);
+  }
+}, 1000);
 
 // ── DOM 元素參照 ─────────────────────────────────────────────
 const el = {
@@ -271,6 +286,11 @@ const el = {
 
   // 內嵌範本與歷史抽屜
   settingsVersion: document.getElementById('cp-settings-version'),
+  checkUpdateBtn: document.getElementById('cp-check-update-btn'),
+  updateNotice: document.getElementById('cp-update-notice'),
+  updateNoticeText: document.getElementById('cp-update-notice-text'),
+  updateNoticeLink: document.getElementById('cp-update-notice-link'),
+  updateNoticeHint: document.getElementById('cp-update-notice-hint'),
   pinnedBar: document.getElementById('cp-pinned-bar'),
   resetTplBtn: document.getElementById('cp-reset-tpl-btn'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
@@ -1085,6 +1105,70 @@ function renderPersonalSettingsDraft() {
   });
 }
 
+// ── 應用程式更新檢查（來源：update-check.js 的 UPDATE_REPO） ─────────────
+let updateInfo = null; // 最近一次成功的檢查結果
+let updateChecking = false;
+
+/** 依 updateInfo 更新齒輪小圓點與設定視窗內的提示；feedback 為手動檢查的回饋 {kind:'ok'|'error', text} */
+function renderUpdateNotice(feedback = null) {
+  const hasUpdate = !!(updateInfo && updateInfo.ok && updateInfo.hasUpdate);
+  el.openSettingsBtn?.classList.toggle('has-update', hasUpdate);
+  const box = el.updateNotice;
+  if (!box) return;
+  box.classList.remove('is-new', 'is-error');
+  el.updateNoticeLink.hidden = true;
+  el.updateNoticeHint.hidden = true;
+  if (hasUpdate) {
+    const href = String(updateInfo.downloadUrl || updateInfo.url || '');
+    el.updateNoticeText.textContent = `有新版本 v${updateInfo.latest}`;
+    box.classList.add('is-new');
+    if (href.startsWith('https://github.com/')) {
+      el.updateNoticeLink.href = href;
+      el.updateNoticeLink.hidden = false;
+    }
+    el.updateNoticeHint.hidden = false;
+    box.hidden = false;
+  } else if (feedback) {
+    el.updateNoticeText.textContent = feedback.text;
+    if (feedback.kind === 'error') box.classList.add('is-error');
+    box.hidden = false;
+  } else {
+    box.hidden = true;
+  }
+}
+
+/** manual=true：按鈕觸發，略過 24 小時快取並顯示結果；manual=false：開啟側邊欄時自動檢查，失敗靜默 */
+async function runUpdateCheck(manual) {
+  if (updateChecking) return;
+  const current = chrome.runtime.getManifest?.()?.version || '';
+  if (!current) {
+    if (manual) renderUpdateNotice({ kind: 'error', text: '檢查更新失敗：無法取得目前版本' });
+    return;
+  }
+  updateChecking = true;
+  if (manual && el.checkUpdateBtn) {
+    el.checkUpdateBtn.disabled = true;
+    el.checkUpdateBtn.textContent = '檢查中…';
+  }
+  try {
+    const r = await getUpdateStatus({ currentVersion: current, storage: chrome.storage.local, force: manual });
+    if (r.ok) {
+      updateInfo = r;
+      renderUpdateNotice(manual ? { kind: 'ok', text: `已是最新版（v${r.current}）` } : null);
+    } else if (manual) {
+      renderUpdateNotice({ kind: 'error', text: `檢查更新失敗：${r.error || '未知錯誤'}` });
+    }
+  } catch (err) {
+    if (manual) renderUpdateNotice({ kind: 'error', text: '檢查更新失敗' });
+  } finally {
+    updateChecking = false;
+    if (el.checkUpdateBtn) {
+      el.checkUpdateBtn.disabled = false;
+      el.checkUpdateBtn.textContent = '檢查更新';
+    }
+  }
+}
+
 function openSettingsModal(initialTab = 'api') {
   draftApiConfig = JSON.parse(JSON.stringify(apiConfig));
   draftPersonal = {
@@ -1106,6 +1190,7 @@ function openSettingsModal(initialTab = 'api') {
   renderSettingsModalProvider(draftApiConfig.activeProvider);
   renderPersonalSettingsDraft();
   switchSettingsTab(typeof initialTab === 'string' ? initialTab : 'api');
+  renderUpdateNotice(); // 清掉上次的手動檢查回饋；有新版本時維持提示
   el.settingsModal.hidden = false;
 }
 
@@ -1625,6 +1710,7 @@ function renderMessages() {
                  ? tools[tools.length - 1].label
                  : m.phase || '思考生成中…'
              )}</span>
+             ${m.startedAt ? `<span class="cp-live-elapsed" data-started="${m.startedAt}">${escapeHtml(formatElapsed(Date.now() - m.startedAt))}</span>` : ''}
            </div>`
         : '';
 
@@ -1854,16 +1940,18 @@ async function sendUserMessage(overrideText = null, options = {}) {
     phase: '思考規劃中…',
     tools: [],
     streaming: true,
+    startedAt: Date.now(),
     showDetails: false,
     via: endpointViaText(endpoint),
   };
 
   uiMessages.push(userMsg, aiMsg);
-  llmHistory.push({
+  const userHistEntry = {
     role: 'user',
     text: actualPromptForLlm,
     image: img || undefined,
-  });
+  };
+  llmHistory.push(userHistEntry);
 
   isGenerating = true;
   const startedAt = Date.now();
@@ -1961,6 +2049,11 @@ async function sendUserMessage(overrideText = null, options = {}) {
         aiMsg.errCode = String(err.code);
         aiMsg.text = cliErrorText(err.code, endpoint.cliVendor, endpoint.model, err.message);
         if (err.detail) aiMsg.errDetail = String(err.detail).slice(0, 300);
+        if (err.code === 'SAFEGUARD_FLAGGED') {
+          // 被擋的提問留在歷史裡會在之後每一輪重送、一再被擋：從對話記憶移除
+          const hi = llmHistory.lastIndexOf(userHistEntry);
+          if (hi >= 0) llmHistory.splice(hi, 1);
+        }
         if (err.code === 'CLI_OUTDATED') {
           // 告訴使用者目前版本、需要的版本與手動指令（設定內有「一鍵更新」）
           const parts = [];
@@ -2002,8 +2095,11 @@ async function regenerateFromUserMessage(msgId) {
   const priorMsgs = uiMessages.slice(0, idx);
   uiMessages = priorMsgs;
   llmHistory = [];
-  for (const m of priorMsgs) {
+  for (let k = 0; k < priorMsgs.length; k++) {
+    const m = priorMsgs[k];
     if (m.role === 'user') {
+      // 被安全機制擋下的提問不放回歷史（否則之後每一輪都會再被擋）
+      if (priorMsgs[k + 1]?.errCode === 'SAFEGUARD_FLAGGED') continue;
       llmHistory.push({
         role: 'user',
         text: m.text || '',
@@ -2619,6 +2715,14 @@ function bindEvents() {
   el.calloutOpenApi.addEventListener('click', () => openSettingsModal('api'));
   el.profileBtn.addEventListener('click', () => openSettingsModal('personal'));
   el.settingsCloseBtn.addEventListener('click', closeSettingsModal);
+  el.checkUpdateBtn?.addEventListener('click', () => void runUpdateCheck(true));
+  el.updateNoticeLink?.addEventListener('click', (e) => {
+    const href = el.updateNoticeLink.href;
+    if (chrome.tabs?.create && href.startsWith('https://github.com/')) {
+      e.preventDefault();
+      void chrome.tabs.create({ url: href });
+    }
+  });
   el.settingsModal.addEventListener('click', (e) => {
     if (e.target === el.settingsModal) closeSettingsModal();
   });
@@ -3526,11 +3630,12 @@ async function init() {
   applyMinimalModeToDom(prefs.minimalMode);
   updateHeaderApiStatus();
   if (el.settingsVersion) {
-    const ver = chrome.runtime.getManifest?.()?.version || '1.5.0';
-    el.settingsVersion.textContent = `v${ver}`;
+    const ver = chrome.runtime.getManifest?.()?.version;
+    if (ver) el.settingsVersion.textContent = `v${ver}`;
   }
   bindEvents();
   updateSendButtonState();
+  void runUpdateCheck(false); // 開啟側邊欄時自動檢查（24 小時內最多連網一次，失敗靜默）
 
   // 全新使用者自動啟動 2 步驟引導（先設定稱呼與文字大小，再引導設定 API）
   if (!prefs.onboardingDone) {
