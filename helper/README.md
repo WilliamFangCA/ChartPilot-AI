@@ -16,7 +16,7 @@
    透過 `--settings` 只允許 `mcp(chartpilot/*)` 並拒絕 `run_command` 等內建工具（拒絕規則未實測，真正的防線是 helper 對事件串流的檢查）。
    模型只能用內建 `read_file` 讀 `~\.gemini\antigravity-cli\mcp\chartpilot\` 下的工具說明、再用 `call_mcp_tool`（ServerName = `chartpilot`）呼叫工具，其他任何內建工具一律 `BUILTIN_TOOL_BLOCKED`。
 5. 提示超過 24000 字元時改走 stdin（`--input-format stream-json`）；實測一次耗時約 125 秒（原因不明），因此請盡量避免超長提示。
-6. 限制：不支援圖片（會丟棄並回報 `imageDropped`）、沒有思考過程文字；額度用完與未登入的錯誤訊息尚未實測，是以關鍵字推測分類（`quota`、`limit reached`、`exhausted`、`sign in`、`login`、`unauthenticated`），分類不到會顯示 `CLI_ERROR` 與原始訊息。
+6. 限制：agy 不支援圖片（會丟棄並回報 `imageDropped`；claude／codex 支援圖片）、沒有思考過程文字；額度用完與未登入的錯誤訊息尚未實測，是以關鍵字推測分類（`quota`、`limit reached`、`exhausted`、`sign in`、`login`、`unauthenticated`），分類不到會顯示 `CLI_ERROR` 與原始訊息。
 7. 每次執行 agy 都會在 `~\.gemini\antigravity-cli` 留下一筆對話紀錄（無法關閉，請自行清理）。
 
 ## 安裝
@@ -57,7 +57,9 @@ CLI 只能使用 `chartpilot` 這個 MCP 伺服器提供的工具；它嘗試使
 整輪會被中止（`BUILTIN_TOOL_BLOCKED`）。傳給 CLI 的環境變數會移除
 `ANTHROPIC_*`／`OPENAI_*`／`CODEX_*` 的 `API_KEY`、`AUTH_TOKEN`、`BASE_URL`，確保使用訂閱登入。
 
-限制：每輪最多 150 次工具呼叫、20 分鐘、單次工具 5 分鐘；按停止或關閉面板會終止整個 CLI 行程樹。
+圖片：每輪最多 20 張（總計 base64 不超過 48 MiB）。claude 以 `--input-format stream-json` 從 stdin 傳入（一行 user 訊息：文字區塊加每張圖一個 image 區塊）；codex 每張圖一個 `-i`；agy 不支援，會丟棄並回報 `imageDropped`。
+
+限制：每輪最多 150 次工具呼叫、45 分鐘、單次工具 5 分鐘；按停止或關閉面板會終止整個 CLI 行程樹。
 
 ### 自我學習資料夾
 

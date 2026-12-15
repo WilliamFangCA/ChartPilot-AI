@@ -222,7 +222,7 @@ const claude = {
   updateHint: 'claude update',
   defaultModel: '',
 
-  // opts: { turnDir, systemPrompt, hasTools, toolNames, model, effort, nodePath, helperPath }
+  // opts: { turnDir, systemPrompt, hasTools, toolNames, model, effort, images: [{ path, mediaType, base64 }], nodePath, helperPath }
   buildCommand(o) {
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--strict-mcp-config'];
     const files = {};
@@ -250,8 +250,26 @@ const claude = {
     if (o.env?.CHARTPILOT_CLAUDE_ISOLATE === '1') args.push('--setting-sources', 'project');
     if (o.effort) args.push('--effort', o.effort);
     if (o.model) args.push('--model', o.model);
-    // image input via stream-json is unverified: the image is dropped (done.imageDropped = true).
-    return { args, env: { MCP_TOOL_TIMEOUT: '600000' }, files, stdin: o.prompt, imageDropped: !!o.image };
+    // Images (verified with Claude Code 2.1.341): stream-json input, ONE user-message line on stdin, text block first,
+    // then one base64 image block per image. Output stays stream-json; the user message is not echoed back
+    // (that needs --replay-user-messages, which we never pass). Without images stdin stays the plain prompt.
+    let stdin = o.prompt;
+    const images = o.images ?? [];
+    if (images.length) {
+      args.push('--input-format', 'stream-json');
+      stdin =
+        JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'text', text: o.prompt },
+              ...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.base64 } })),
+            ],
+          },
+        }) + '\n';
+    }
+    return { args, env: { MCP_TOOL_TIMEOUT: '600000' }, files, stdin, imageDropped: false };
   },
 
   newState(o) {
@@ -377,8 +395,9 @@ const codex = {
       args.push('-s', 'read-only', '-c', 'web_search="disabled"');
       if (o.effort) args.push('-c', `model_reasoning_effort="${o.effort}"`);
     }
-    // prompt comes from stdin (no positional argument). -i takes many values, so it goes last.
-    if (o.image) args.push('-i', o.image.path);
+    // prompt comes from stdin (no positional argument). -i <FILE>... takes many values, so the -i flags go last;
+    // one -i per image (codex exec --help, 0.175.0).
+    for (const im of o.images ?? []) args.push('-i', im.path);
     return { args, env: {}, files: {}, stdin: o.prompt, imageDropped: false };
   },
 
@@ -513,8 +532,8 @@ const agy = {
       });
     }
     files['GEMINI.md'] = sys;
-    // image input is unverified: the image is dropped (done.imageDropped = true).
-    return { args, env: {}, files, stdin, imageDropped: !!o.image };
+    // image input is unverified: images are dropped (done.imageDropped = true).
+    return { args, env: {}, files, stdin, imageDropped: (o.images ?? []).length > 0 };
   },
 
   newState(o = {}) {

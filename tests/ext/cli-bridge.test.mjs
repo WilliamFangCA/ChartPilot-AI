@@ -73,7 +73,7 @@ test('B4 start message per P2; callbacks in message order; toolResult echoes cal
   assert.equal(start.prompt, '分析');
   assert.deepEqual(start.images, []);
   assert.deepEqual(start.tools, TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters })));
-  assert.deepEqual(start.limits, { maxToolCalls: 150, turnTimeoutMs: 1200000, toolTimeoutMs: 300000 });
+  assert.deepEqual(start.limits, { maxToolCalls: 150, turnTimeoutMs: 2700000, toolTimeoutMs: 300000 });
 
   assert.deepEqual(ev, [
     ['phase', '啟動本機 CLI'],
@@ -480,4 +480,29 @@ test('A1 CLI_OUTDATED start error carries version fields; cliErrorText has zh-TW
     (e) => e.code === 'CLI_OUTDATED' && e.cliVersion === '2.1.201' && e.requiredVersion === '2.1.280' && e.updateCommand.startsWith('npm install -g'),
   );
   assert.match(B.cliErrorText('CLI_OUTDATED', 'claude', 'm', 'x'), /版本太舊/);
+});
+
+test('L6 an error with logDir shows "紀錄：<path>" at the end; without logDir the text is unchanged', async () => {
+  const dir = 'C:\\Users\\x\\AppData\\Local\\ChartPilot\\logs\\2026-12-12\\101500-t1';
+  scripted((p, s) => p.emit({ type: 'error', turnId: s.turnId, code: 'SAFEGUARD_FLAGGED', message: 'blocked', detail: 'd', logDir: dir }));
+  let err;
+  await assert.rejects(
+    B.streamCliTurn({ endpoint: endpointOf(), systemPrompt: 'S', history: [{ role: 'user', text: 'hi' }] }),
+    (e) => ((err = e), e.code === 'SAFEGUARD_FLAGGED' && e.logDir === dir),
+  );
+  const shown = B.cliErrorText(err.code, 'claude', 'm', err.message, err.logDir);
+  assert.ok(shown.endsWith(`\n紀錄：${dir}`), shown);
+  assert.equal(shown, `${B.cliErrorText('SAFEGUARD_FLAGGED', 'claude', 'm', 'blocked')}\n紀錄：${dir}`);
+  // unknown code: the fallback text gets the line too
+  assert.equal(B.cliErrorText('WEIRD_CODE', 'claude', '', 'raw english', dir), `raw english\n紀錄：${dir}`);
+  // no logDir (or an empty one): unchanged
+  assert.equal(B.cliErrorText('SAFEGUARD_FLAGGED', 'claude', 'm', 'blocked', ''), B.cliErrorText('SAFEGUARD_FLAGGED', 'claude', 'm', 'blocked'));
+  assert.equal(B.cliErrorText('WEIRD_CODE', 'claude', '', 'raw english', undefined), 'raw english');
+  assert.equal(B.cliErrorText('', 'claude', '', ''), '');
+
+  scripted((p, s) => p.emit({ type: 'error', turnId: s.turnId, code: 'QUOTA', message: 'q' }));
+  await assert.rejects(
+    B.streamCliTurn({ endpoint: endpointOf(), systemPrompt: 'S', history: [{ role: 'user', text: 'hi' }] }),
+    (e) => e.code === 'QUOTA' && e.logDir === undefined,
+  );
 });

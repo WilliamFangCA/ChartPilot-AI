@@ -19,7 +19,7 @@ const need = (cond, msg) => {
 
 const cfg = {};
 let model;
-let image;
+const images = [];
 const flags = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -28,7 +28,7 @@ for (let i = 0; i < argv.length; i++) {
     const eq = kv.indexOf('=');
     cfg[kv.slice(0, eq)] = kv.slice(eq + 1);
   } else if (a === '-m') model = argv[++i];
-  else if (a === '-i') image = argv[++i];
+  else if (a === '-i') images.push(argv[++i]);
   else if (a === '--disable') flags.push(`disable:${argv[++i]}`);
   else flags.push(a);
 }
@@ -58,10 +58,10 @@ if (wantTools) {
 } else {
   need(!('mcp_servers.chartpilot.command' in cfg), 'no mcp server in one-shot');
 }
-if (image) need(fs.existsSync(image), '-i file exists');
+for (const im of images) need(fs.existsSync(im), '-i file exists');
 
 const prompt = await readStdin();
-const entry = { event: 'start', vendor: 'codex', pid: process.pid, cwd: process.cwd(), argv, model, env: envReport(), problems, promptLen: prompt.length, image: image ?? null };
+const entry = { event: 'start', vendor: 'codex', pid: process.pid, cwd: process.cwd(), argv, model, env: envReport(), problems, promptLen: prompt.length, image: images[0] ?? null, images };
 
 if (problems.length) {
   log(entry);

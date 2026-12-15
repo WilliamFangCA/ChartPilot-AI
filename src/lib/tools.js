@@ -531,8 +531,18 @@ async function runAnalysisTool(name, args, execOnChart) {
 export const PINE_TOOLS = [
   {
     name: 'pine_read_script',
-    description: '讀取使用者目前在 TradingView Pine 編輯器中打開的完整程式碼與行數。',
-    parameters: { type: 'object', properties: {} },
+    description:
+      '讀取使用者目前在 TradingView Pine 編輯器中打開的程式碼與行數。短腳本一次回傳全部；長腳本會分段回傳' +
+      '（truncated: true，並附 total_lines、returned {start,end}、next_start_line），' +
+      '此時請以 start_line=next_start_line 繼續呼叫，直到 truncated 為 false，讀完需要的部分後再修改。' +
+      'code 為原文、行首沒有行號，可直接複製到 pine_edit_script 的 old_text。',
+    parameters: {
+      type: 'object',
+      properties: {
+        start_line: { type: 'integer', description: '起始行號（1 起算，含此行）。省略則從第 1 行開始。' },
+        end_line: { type: 'integer', description: '結束行號（含此行）。省略則讀到結尾；單次回傳仍受大小上限限制。' },
+      },
+    },
   },
   {
     name: 'pine_get_errors',

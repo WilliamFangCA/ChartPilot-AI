@@ -30,7 +30,7 @@ need(has('--no-session-persistence'), '--no-session-persistence');
 need(!has('--bare'), 'no --bare');
 need(has('--system-prompt') || has('--system-prompt-file'), 'system prompt');
 if (has('--effort')) need(['low', 'medium', 'high', 'xhigh', 'max'].includes(val('--effort')), '--effort value');
-const wantTools = !['text', 'claude-404', 'quota', 'notsigned', 'exit1', 'oneshot'].includes(SCENARIO);
+const wantTools = !['text', 'claude-404', 'quota', 'notsigned', 'exit1', 'oneshot', 'safeguard'].includes(SCENARIO);
 if (wantTools) {
   need(has('--mcp-config') && fs.existsSync(val('--mcp-config')), '--mcp-config file');
   need(/^mcp__chartpilot__\w+(,mcp__chartpilot__\w+)*$/.test(val('--allowedTools') ?? ''), '--allowedTools');
@@ -38,9 +38,25 @@ if (wantTools) {
   need(!has('--allowedTools'), 'no --allowedTools in one-shot');
 }
 
-const prompt = await readStdin();
+let prompt = await readStdin();
+// --input-format stream-json: stdin is ONE user-message JSON line (text block, then image blocks)
+let imageBlocks = 0;
+if (val('--input-format') === 'stream-json') {
+  try {
+    const m = JSON.parse(prompt);
+    need(m.type === 'user' && m.message?.role === 'user' && Array.isArray(m.message.content), 'stream-json user message');
+    const blocks = m.message?.content ?? [];
+    need(blocks[0]?.type === 'text', 'first block is text');
+    const imgs = blocks.filter((b) => b.type === 'image');
+    need(imgs.every((b) => b.source?.type === 'base64' && /^image\//.test(b.source.media_type) && b.source.data), 'image blocks are base64');
+    imageBlocks = imgs.length;
+    prompt = String(blocks[0]?.text ?? '');
+  } catch {
+    need(false, 'stdin is valid JSON under --input-format stream-json');
+  }
+}
 let mcp = null;
-const entry = { event: 'start', vendor: 'claude', pid: process.pid, cwd: process.cwd(), argv, env: envReport(), problems, promptLen: prompt.length };
+const entry = { event: 'start', vendor: 'claude', pid: process.pid, cwd: process.cwd(), argv, env: envReport(), problems, promptLen: prompt.length, imageBlocks };
 
 const init = (status) =>
   out({
@@ -73,6 +89,11 @@ log(entry);
 switch (SCENARIO) {
   case 'claude-404':
     result({ is_error: true, api_error_status: 404, result: "There's an issue with the selected model (nope). It may not exist or you may not have access to it." });
+    process.exit(1);
+    break;
+  case 'safeguard':
+    process.stderr.write('mock: request refused by safeguards\n');
+    result({ is_error: true, api_error_status: 400, result: "API Error: Opus 5.5's safeguards flagged this message (https://www.anthropic.com/legal/aup). It looked like a request for Claude's internal reasoning." });
     process.exit(1);
     break;
   case 'quota':

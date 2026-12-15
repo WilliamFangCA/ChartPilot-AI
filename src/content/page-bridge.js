@@ -271,17 +271,105 @@
     return [];
   }
 
-  async function pineReadScript() {
+  // 單次 pine_read_script 回傳的程式碼預算（以 JSON 編碼後的 UTF-8 位元組估算）。
+  // Claude CLI 會把超過約 50K 字元（或 MAX_MCP_OUTPUT_TOKENS，預設 25K tokens）的 MCP 結果
+  // 存成檔案、只給模型看約 2KB 預覽；20,000 位元組 ≤ 20,000 字元，CJK 註解最多約 6.7K 字，
+  // 兩個上限都留有 2 倍以上餘裕。
+  const PINE_READ_MAX_BYTES = 20000;
+
+  function utf8Len(s) {
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff) { n += 4; i++; }
+      else n += 3;
+    }
+    return n;
+  }
+
+  /**
+   * 純函式：依行號（1 起算、含頭尾）切出程式碼片段，且片段在 JSON 編碼後不超過 maxBytes。
+   * 片段一定以完整行結束；至少回傳一行（即使單行超過預算）。行首不加行號，
+   * 讓模型可直接把原文複製到 pine_edit_script 的 old_text。
+   */
+  function pageScriptLines(code, startLine, endLine, maxBytes) {
+    const budget = Number(maxBytes) > 0 ? Number(maxBytes) : PINE_READ_MAX_BYTES;
+    const src = String(code == null ? '' : code);
+    const all = src.split(/\r\n|\r|\n/);
+    const total = all.length;
+    const hasStart = startLine !== undefined && startLine !== null && startLine !== '';
+    const hasEnd = endLine !== undefined && endLine !== null && endLine !== '';
+    const s0 = hasStart ? Math.trunc(Number(startLine)) : 1;
+    const e0 = hasEnd ? Math.trunc(Number(endLine)) : total;
+    if (!Number.isFinite(s0) || !Number.isFinite(e0)) {
+      return { error: `start_line／end_line 必須是整數（腳本共 ${total} 行）。`, total_lines: total };
+    }
+    const start = Math.max(1, s0);
+    if (start > total) {
+      return { error: `start_line ${s0} 超出範圍：腳本共 ${total} 行。`, total_lines: total };
+    }
+    const end = Math.min(total, e0);
+    if (end < start) {
+      return { error: `end_line ${e0} 小於 start_line ${start}（腳本共 ${total} 行）。`, total_lines: total };
+    }
+    let used = 2; // JSON 字串的雙引號
+    let last = start - 1;
+    for (let i = start; i <= end; i++) {
+      // JSON.stringify 會跳脫引號、反斜線與控制字元；行與行之間的換行在 JSON 中是 "\n"（2 字元）
+      const cost = utf8Len(JSON.stringify(all[i - 1])) - 2 + (i > start ? 2 : 0);
+      if (i > start && used + cost > budget) break;
+      used += cost;
+      last = i;
+    }
+    const truncated = last < end;
+    return {
+      code: all.slice(start - 1, last).join('\n'),
+      total_lines: total,
+      returned: { start, end: last },
+      truncated,
+      next_start_line: truncated ? last + 1 : null,
+      whole: start === 1 && last === total,
+    };
+  }
+
+  function pineReadResult(code, p) {
+    const args = p && typeof p === 'object' ? p : {};
+    const ranged = args.start_line != null || args.end_line != null;
+    const pg = pageScriptLines(code, args.start_line, args.end_line, PINE_READ_MAX_BYTES);
+    const state = pineEditorState();
+    if (pg.error) return bridgeError({ total_lines: pg.total_lines, lines: pg.total_lines, state }, pg.error);
+    // 沒指定範圍且整份腳本放得下：維持原本的回傳格式
+    if (!ranged && pg.whole) return { code, lines: code.split('\n').length, state };
+    const out = {
+      code: pg.code,
+      lines: pg.total_lines,
+      total_lines: pg.total_lines,
+      returned: pg.returned,
+      truncated: pg.truncated,
+      next_start_line: pg.next_start_line,
+      state,
+    };
+    if (pg.truncated) {
+      out.note =
+        `腳本共 ${pg.total_lines} 行，本次只回傳第 ${pg.returned.start}-${pg.returned.end} 行。` +
+        `請再呼叫 pine_read_script 並帶 start_line=${pg.next_start_line} 讀取後續內容，` +
+        '直到 truncated 為 false，讀完所有需要的部分後再修改。code 欄位為原文（行首沒有行號）。';
+    }
+    return out;
+  }
+
+  async function pineReadScript(p) {
     await ensurePineOpen(6000);
     const ed = pineEditor();
     if (ed) {
-      const code = ed.getValue() || '';
-      return { code, lines: code.split('\n').length, state: pineEditorState() };
+      return pineReadResult(ed.getValue() || '', p);
     }
     const domLines = document.querySelectorAll('.monaco-editor .view-line');
     if (domLines.length > 0) {
       const code = Array.from(domLines).map((el) => el.textContent || '').join('\n');
-      return { code, lines: domLines.length, state: pineEditorState() };
+      return pineReadResult(code, p);
     }
     return bridgeError({ code: '', lines: 0 }, '無法讀取 Pine 編輯器內容，請先展開底部 Pine 編輯器面板。');
   }
@@ -2650,7 +2738,7 @@
       return applyEdits(p.edits || []);
     },
     getMarkers: () => getMarkers(),
-    pine_read_script: () => pineReadScript(),
+    pine_read_script: (p) => pineReadScript(p),
     pine_set_script: (p) => pineSetScript(p),
     load_pine: (p) => loadPineAsNewScript(p),
     pine_edit_script: (p) => pineEditScript(p),

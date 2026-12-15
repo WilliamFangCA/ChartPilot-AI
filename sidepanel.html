@@ -274,9 +274,9 @@
       <div id="cp-pinned-bar" class="cp-pinned-bar" hidden aria-label="已釘選快捷範本"></div>
 
       <div class="cp-input-row">
-        <input type="file" id="cp-file-input" accept="image/*" hidden />
+        <input type="file" id="cp-file-input" accept="image/*" multiple hidden />
 
-        <button type="button" id="cp-attach-btn" class="cp-composer-icon" title="上傳或貼上圖表圖片" aria-label="附加圖片">
+        <button type="button" id="cp-attach-btn" class="cp-composer-icon" title="上傳、貼上或拖放圖表圖片（最多 20 張）" aria-label="附加圖片">
           <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -301,7 +301,10 @@
           <svg id="cp-send-icon" viewBox="0 0 24 24" fill="none" width="15" height="15" aria-hidden="true">
             <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
-          <svg id="cp-stop-icon" viewBox="0 0 24 24" fill="none" width="16" height="16" hidden aria-hidden="true">
+        </button>
+
+        <button type="button" id="cp-stop-btn" class="cp-send-btn stopping cp-stop-btn" title="停止生成" aria-label="停止生成" hidden>
+          <svg id="cp-stop-icon" viewBox="0 0 24 24" fill="none" width="16" height="16" aria-hidden="true">
             <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.32" stroke-width="2"/>
             <path class="cp-stop-spin-ring" d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
             <rect x="8.8" y="8.8" width="6.4" height="6.4" rx="1.4" fill="currentColor"/>
@@ -425,6 +428,12 @@
               </div>
               <p id="cp-cli-warning" class="cp-field-hint cp-warn" hidden></p>
               <p id="cp-cli-version" class="cp-field-hint" hidden></p>
+
+              <!-- 目前 Claude CLI 登入的帳號（只有選 Claude 時顯示；切換帳號後按「重新整理」重讀） -->
+              <div id="cp-cli-account-row" class="cp-field-row cp-cli-account-row" hidden>
+                <span id="cp-cli-account" class="cp-cli-account" data-state="loading" aria-live="polite">目前帳號：讀取中…</span>
+                <button type="button" id="cp-cli-account-refresh" class="cp-btn-ghost cp-btn-sm">重新整理</button>
+              </div>
 
               <!-- 檢查版本：選用 CLI 時隨時可按（不受「版本過舊」區塊顯示與否影響） -->
               <div class="cp-cli-update-actions">

@@ -9,6 +9,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const DEFAULT_PROTOCOL = '2025-06-18';
+// Claude Code saves MCP results over ~50K chars to a file and shows the model only a ~2 KB preview (the CLI
+// session has no Read tool). This per-tool hint raises that limit; other MCP clients ignore unknown _meta keys.
+// pine_read_script pages its output anyway; this is the second safety net for other large results.
+export const MAX_RESULT_SIZE_CHARS = 200000;
+export const TOOL_META = Object.freeze({ 'anthropic/maxResultSizeChars': MAX_RESULT_SIZE_CHARS });
 
 export function pipeName(turnId, turnDir) {
   if (process.platform === 'win32') return `\\\\.\\pipe\\chartpilot-${turnId}`;
@@ -148,6 +153,7 @@ export async function runMcpServer(turnDir, io = {}) {
             name: t.name,
             description: t.description ?? '',
             inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
+            _meta: { ...TOOL_META },
           })),
         });
         break;

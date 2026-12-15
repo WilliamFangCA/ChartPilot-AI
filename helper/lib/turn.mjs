@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { resolveCli, resolveNpm, getVersion } from './resolve-cli.mjs';
 import { splitText } from './framing.mjs';
 import { startBridge, pipeName, newSecret } from './mcp-server.mjs';
+import { TurnLog } from './turn-log.mjs';
 import {
   getVendor,
   cleanEnv,
@@ -23,11 +24,14 @@ import {
   parseVersion,
 } from './vendors.mjs';
 
-export const DEFAULT_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 1_200_000, toolTimeoutMs: 300_000 };
+export const DEFAULT_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 2_700_000, toolTimeoutMs: 300_000 };
 const MAX_ARGS_BYTES = 900_000;
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const TOOL_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+export const MAX_IMAGES = 20;
+// Inbound native-messaging frames are capped at 64 MiB (framing.mjs); leave room for the rest of the message.
+export const MAX_IMAGES_BASE64_BYTES = 48 * 1024 * 1024;
 
 export function tmpBase(env = process.env) {
   return path.join(env.TEMP || env.TMP || os.tmpdir(), 'chartpilot');
@@ -49,9 +53,14 @@ export function validateStart(msg) {
     if (!t || !TOOL_RE.test(String(t.name ?? ''))) return { ok: false, message: 'bad tool name' };
   }
   const images = Array.isArray(msg.images) ? msg.images : [];
-  if (images.length > 1) return { ok: false, message: 'at most one image' };
+  if (images.length > MAX_IMAGES) return { ok: false, message: `at most ${MAX_IMAGES} images per turn (got ${images.length})` };
+  let imageChars = 0;
   for (const im of images) {
     if (!im || !IMAGE_EXT[im.mediaType] || typeof im.base64 !== 'string') return { ok: false, message: 'bad image' };
+    imageChars += im.base64.length;
+  }
+  if (imageChars > MAX_IMAGES_BASE64_BYTES) {
+    return { ok: false, message: `images too large: ${Math.ceil(imageChars / 1048576)} MiB base64 (limit ${MAX_IMAGES_BASE64_BYTES / 1048576} MiB)` };
   }
   const l = msg.limits ?? {};
   return {
@@ -147,10 +156,72 @@ export class Turn {
     this.child = null;
     this.bridge = null;
     this.timer = null;
+    this.log = null; // TurnLog (null = logging off for this turn)
+    this.t0 = 0;
+    this.exitCode = null;
+    this.exitSignal = null;
+    this.cmdArgs = null;
+    this.sysChars = null;
     this.donePromise = new Promise((r) => (this._resolve = r));
   }
 
+  // Per-turn log (see turn-log.mjs). Never throws: a log problem must not touch the turn.
+  _openLog() {
+    try {
+      this.t0 = Date.now();
+      const log = new TurnLog({ env: this.env, home: this.ctx.home, turnId: this.turnId, vendorName: this.vendor.name });
+      if (!log.open()) return;
+      this.log = log;
+      log.text('prompt.md', this.req.prompt);
+      log.touchStreams();
+      this._logRequest();
+    } catch {
+      this.log = null;
+    }
+  }
+
+  _logRequest() {
+    try {
+      const { req } = this;
+      this.log?.setRequest({
+        vendor: this.vendor.name,
+        model: req.model,
+        effort: req.effort,
+        cliVersion: this.cliVersion ?? null,
+        cli: this.cli ? { command: this.cli.command, path: this.cli.path } : null,
+        args: this.cmdArgs, // arguments only: no environment values
+        proxy: this.proxy ?? null,
+        bypassLocalProxy: req.bypassLocalProxy,
+        promptChars: req.prompt.length,
+        systemChars: this.sysChars,
+        images: req.images.map((im) => ({
+          mediaType: im.mediaType,
+          bytes: Math.floor((im.base64.length * 3) / 4) - (im.base64.endsWith('==') ? 2 : im.base64.endsWith('=') ? 1 : 0),
+        })),
+        hasTools: this.hasTools,
+        toolNames: [...this.toolNames],
+        limits: req.limits,
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  _logResult(final) {
+    try {
+      this.log?.result({
+        ...final,
+        durationMs: Date.now() - this.t0,
+        exitCode: this.child?.exitCode ?? this.exitCode,
+        signal: this.child?.signalCode ?? this.exitSignal,
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
   run() {
+    this._openLog();
     this.timer = setTimeout(
       () => this.finish(makeError('TIMEOUT', this.vendor, `turn exceeded ${this.req.limits.turnTimeoutMs} ms`)),
       this.req.limits.turnTimeoutMs,
@@ -183,14 +254,15 @@ export class Turn {
     let sys = req.systemPrompt + (this.hasTools ? SYSTEM_NOTE : '');
     if (!sys.trim()) sys = '請使用繁體中文簡潔回答。';
     fs.writeFileSync(path.join(this.turnDir, 'system.md'), sys, 'utf8');
+    this.sysChars = sys.length;
+    this.log?.text('system.md', sys);
 
-    let image = null;
-    if (req.images.length) {
-      const im = req.images[0];
-      const p = path.join(this.turnDir, `img0.${IMAGE_EXT[im.mediaType]}`);
+    // every image goes to the turn dir; vendors get { path, mediaType, base64 } per image
+    const images = req.images.map((im, i) => {
+      const p = path.join(this.turnDir, `img${i}.${IMAGE_EXT[im.mediaType]}`);
       fs.writeFileSync(p, Buffer.from(im.base64, 'base64'));
-      image = { path: p, mediaType: im.mediaType };
-    }
+      return { path: p, mediaType: im.mediaType, base64: im.base64 };
+    });
 
     if (this.hasTools) {
       const pipe = pipeName(this.turnId, this.turnDir);
@@ -215,7 +287,7 @@ export class Turn {
         toolNames: [...this.toolNames],
         model: req.model,
         effort: req.effort,
-        image,
+        images,
         nodePath: this.ctx.nodePath ?? process.execPath,
         helperPath: this.ctx.helperPath,
         env: this.env,
@@ -232,10 +304,13 @@ export class Turn {
     }
     this.imageDropped = !!cmd.imageDropped;
     this.state = vendor.newState({ hasTools: this.hasTools, toolNames: [...this.toolNames] });
+    this.cmdArgs = [...this.cli.prefixArgs, ...cmd.args];
+    this._logRequest();
 
     this._send({
       type: 'ready',
       turnId: this.turnId,
+      logDir: this.log?.dir ?? '',
       vendor: vendor.name,
       cliVersion: this.cliVersion,
       cliPath: this.cli.path,
@@ -260,6 +335,7 @@ export class Turn {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (d) => {
       this.stderrTail = (this.stderrTail + d).slice(-4096);
+      this.log?.stderr(d);
     });
     const dec = new StringDecoder('utf8');
     let buf = '';
@@ -269,11 +345,13 @@ export class Turn {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
+        if (line.trim()) this.log?.event(line);
         this._line(line);
       }
     });
     child.stdout.on('end', () => {
       buf += dec.end();
+      if (buf.trim()) this.log?.event(buf);
       if (buf.trim()) this._line(buf);
       buf = '';
     });
@@ -310,6 +388,8 @@ export class Turn {
   }
 
   _onClose(code, signal) {
+    this.exitCode = code;
+    this.exitSignal = signal ?? null;
     if (this.finished) return;
     const lastErr = this.state?.lastError ?? '';
     const detail = [lastErr, this.stderrTail.trim(), this.noise.trim()].filter(Boolean).join('\n');
@@ -371,11 +451,13 @@ export class Turn {
       p.resolve({ isError: true, text: 'turn ended' });
     }
     this.pending.clear();
+    let final = { type: 'aborted', turnId: this.turnId }; // abort(): the host went away, nothing is sent
     if (msg) {
       const out = { ...msg, turnId: this.turnId };
       delete out.kill;
       if (out.type === 'done') out.imageDropped = this.imageDropped;
       if (out.type === 'error') out.detail = clip(out.detail);
+      if (out.type === 'error' && this.log?.dir) out.logDir = this.log.dir;
       if (out.type === 'error' && out.code === 'CLI_OUTDATED') {
         // The panel offers a one-click update: tell it which CLI, which version, what is needed and the exact command.
         const st = versionStatus(this.vendor.name, this.req.model, this.cliVersion, out.detail);
@@ -386,8 +468,11 @@ export class Turn {
           updateCommand: planUpdate(this.vendor, this.cli).display,
         });
       }
-      this._send(out);
+      final = out;
     }
+    this._logRequest();
+    this._logResult(final); // written before the message goes out, so the file exists when the panel shows the path
+    if (msg) this._send(final);
     try {
       await killTree(this.child);
       await this.bridge?.close();
@@ -395,6 +480,8 @@ export class Turn {
     } catch {
       /* best effort */
     }
+    this._logResult(final); // again: now with the exit code of the killed CLI
+    this.log?.close();
     this._resolve();
     return this.donePromise;
   }

@@ -7,6 +7,7 @@ import { runCliToolLoop } from './cli-bridge.js';
 import { buildCopilotSystemPrompt, buildPineSystemPrompt, buildErrorFixPrompt } from './prompts.js';
 import { COPILOT_TOOLS, PINE_TOOLS, createTurnToolExecutor, getToolLabel } from './tools.js';
 import { beginLearningTurn } from './learning.js';
+import { frameInjected } from './inject-queue.js';
 
 const MAX_AGENT_ROUNDS = 8;
 
@@ -97,6 +98,7 @@ export async function runAgentTurn({
   onToolStart,
   onToolEnd,
   onRequestConfirm,
+  takeInjected,
 }) {
   // 自我學習（僅 Copilot 模式；關閉或任何失敗時 learn 為 null，提示與工具清單與原本完全相同）
   let learn = null;
@@ -146,6 +148,9 @@ export async function runAgentTurn({
       onTextDelta,
       onToolStart,
       onToolEnd,
+      // 不在 CLI 路徑插入：夾在工具回傳裡的補充指令會被 Claude 當成提示注入而忽略。
+      // 佇列保留到本輪結束，由側邊欄當作下一則訊息送出。
+      takeInjected: undefined,
     });
     accumulatedText = r.text || '';
     accumulatedThinking = r.thinking || '';
@@ -165,6 +170,19 @@ export async function runAgentTurn({
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const roundTag = `（第 ${round + 1}/${MAX_TOOL_ROUNDS} 輪）`;
+
+    // 工具邊界：使用者在執行中補充的文字，接在上一輪 tool_results 之後送給模型
+    if (round > 0 && typeof takeInjected === 'function') {
+      let injected = '';
+      try {
+        injected = String(takeInjected() ?? '').trim();
+      } catch (_) {
+        injected = '';
+      }
+      if (injected) {
+        workingHistory.push({ role: 'user', text: frameInjected(injected), injected: true });
+      }
+    }
 
     // 若上一輪既有文字又有工具呼叫，在新一輪文字開始前補上換行分隔
     let addedRoundSeparator = false;

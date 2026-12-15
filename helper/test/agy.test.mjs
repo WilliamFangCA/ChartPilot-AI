@@ -30,7 +30,7 @@ const turnDirOf = (h, id) => path.join(h.tmp, 'chartpilot', id);
 const cmd = (over = {}) =>
   agy.buildCommand({
     turnDir: 'C:\\t\\x', systemPrompt: 'SYS', prompt: 'hello', hasTools: true, toolNames: ['get_price'],
-    model: '', effort: '', image: null, nodePath: 'C:\\node.exe', helperPath: 'C:\\h\\helper.mjs', env: {}, ...over,
+    model: '', effort: '', images: [], nodePath: 'C:\\node.exe', helperPath: 'C:\\h\\helper.mjs', env: {}, ...over,
   });
 
 // ---------------------------------------------------------------- G1 table, command line
@@ -56,7 +56,8 @@ test('G1 buildCommand: -p prompt, stream-json, base model slug by default, effor
   assert.equal(c.stdin, '');
   assert.equal(cmd({ model: 'gemini-4-hydrogen-low' }).args[cmd({ model: 'gemini-4-hydrogen-low' }).args.indexOf('--model') + 1], 'gemini-4-hydrogen-low');
   assert.ok(!cmd().args.includes('--effort'), 'no effort -> no flag');
-  assert.equal(cmd({ image: { path: 'x.png' } }).imageDropped, true);
+  assert.equal(cmd({ images: [{ path: 'x.png', mediaType: 'image/png', base64: 'AA==' }] }).imageDropped, true);
+  assert.equal(cmd().imageDropped, false);
 });
 
 test('G1/G3 buildCommand: no tools -> no allow rule, no mcp_config; GEMINI.md always', () => {

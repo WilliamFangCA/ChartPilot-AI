@@ -445,6 +445,12 @@ body {
   word-break: break-word;
 }
 
+.cp-msg-imgs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .cp-msg-img {
   max-width: 100%;
   max-height: 160px;
@@ -452,6 +458,18 @@ body {
   border: 1px solid var(--cp-border);
   object-fit: cover;
   display: block;
+}
+
+.cp-msg-imgs .cp-msg-img {
+  width: calc(50% - 3px);
+  height: 96px;
+  max-height: 96px;
+}
+
+.cp-msg-imgs .cp-msg-img:only-child {
+  width: auto;
+  height: auto;
+  max-height: 160px;
 }
 
 .cp-pasted-badge {
@@ -1028,12 +1046,54 @@ body {
   border: 1px solid var(--cp-border);
 }
 
+.cp-attach-grid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.cp-attach-item {
+  position: relative;
+  width: 42px;
+  height: 42px;
+}
+
 .cp-attach-thumb {
   width: 42px;
   height: 42px;
   border-radius: 5px;
   object-fit: cover;
   border: 1px solid var(--cp-border);
+  display: block;
+}
+
+.cp-attach-rm {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface);
+  color: var(--cp-text-secondary);
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.cp-attach-rm:hover {
+  color: var(--cp-bear);
+}
+
+.cp-attach-count {
+  flex: 0 0 auto;
 }
 
 .cp-attach-info {
@@ -1154,6 +1214,57 @@ body {
 
 .cp-send-btn.stopping #cp-stop-icon {
   display: block;
+}
+
+/* 執行中仍可送出（排入插入佇列），停止改由獨立按鈕負責 */
+.cp-stop-btn[hidden] {
+  display: none;
+}
+
+/* 執行中插入的使用者訊息：狀態標籤與移除鈕 */
+.cp-msg-inject-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.cp-inject-chip {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1.5px);
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--cp-border);
+  color: var(--cp-text-muted);
+  background: var(--cp-surface);
+}
+
+.cp-inject-chip.pending {
+  border-style: dashed;
+}
+
+.cp-inject-chip.injected {
+  color: var(--cp-primary);
+  border-color: var(--cp-primary);
+}
+
+.cp-inject-rm {
+  border: none;
+  background: transparent;
+  color: var(--cp-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 4px;
+  line-height: 1;
+}
+
+.cp-inject-rm:hover {
+  color: var(--cp-bear);
+}
+
+.cp-msg.cp-msg-pending .cp-msg-user-bubble {
+  opacity: 0.75;
+  border-style: dashed;
 }
 
 @keyframes cp-stop-spin {
@@ -2425,6 +2536,22 @@ body {
 .cp-cli-status[data-state='err'] {
   background: var(--cp-bear-soft);
   border-color: var(--cp-bear-border);
+  color: var(--cp-bear);
+}
+.cp-cli-account-row {
+  margin-top: 8px;
+  gap: 8px;
+}
+.cp-cli-account {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-text);
+}
+.cp-cli-account[data-state='loading'] {
+  color: var(--cp-text-secondary);
+}
+.cp-cli-account[data-state='err'] {
   color: var(--cp-bear);
 }
 .cp-cli-guide {

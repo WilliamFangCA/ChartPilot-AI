@@ -3,6 +3,14 @@
  */
 
 import {
+  msgImages,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_TOTAL_IMAGE_BYTES,
+  isSupportedImageDataUrl,
+  totalImageBase64Bytes,
+} from '../lib/msg-images.js';
+import { createInjectQueue, combineItems, mergeInjectedIntoHistory, appendInjectedText } from '../lib/inject-queue.js';
+import {
   PROVIDER_PRESETS,
   CLI_VENDORS,
   REASONING_EFFORT_LEVELS,
@@ -32,6 +40,7 @@ import {
 } from '../lib/storage.js';
 import { resolveApiEndpointUrl, testEndpointConnection } from '../lib/llm.js';
 import { cliErrorText, checkCliVersion, runCliUpdate } from '../lib/cli-bridge.js';
+import { getCliAccount } from '../lib/cli-account.js';
 import { runAgentTurn } from '../lib/agent.js';
 import {
   createMonitor,
@@ -72,13 +81,15 @@ let prefs = {
 let activeMode = 'copilot';
 let sessionId = createId();
 let sessionLastSymbol = '';
-let uiMessages = []; // [{ id, role: 'user'|'ai', text, image?, pasted?, streaming?, phase?, thinking?, tools?, showDetails?, elapsedMs?, failed? }]
+let uiMessages = []; // [{ id, role: 'user'|'ai', text, images?, pasted?, streaming?, phase?, thinking?, tools?, showDetails?, elapsedMs?, failed? }]
 let llmHistory = []; // 傳給 LLM 的標準對話歷史
 let isGenerating = false;
 let activeAbortController = null;
+// 執行中送出的訊息：下一個工具邊界插入；沒插入的在回合結束後自動送出（停止／錯誤時退回輸入框）
+const injectQueue = createInjectQueue();
 
 let chartState = { connected: false, symbol: '', interval: '', charts: [], activeIndex: 0 };
-let attachedImage = null;
+let attachedImages = []; // 待送出的附圖（最多 MAX_IMAGES_PER_MESSAGE 張）
 let attachedText = null;
 let transcriptMode = false;
 let editingTemplateId = null;
@@ -175,7 +186,7 @@ const el = {
   promptInput: document.getElementById('cp-prompt-input'),
   sendBtn: document.getElementById('cp-send-btn'),
   sendIcon: document.getElementById('cp-send-icon'),
-  stopIcon: document.getElementById('cp-stop-icon'),
+  stopBtn: document.getElementById('cp-stop-btn'),
 
   // 設定彈窗（API 連線 ＋ 外觀與個人設定）
   settingsModal: document.getElementById('cp-settings-modal'),
@@ -214,6 +225,9 @@ const el = {
   cliExtId: document.getElementById('cp-cli-ext-id'),
   cliCopy: document.getElementById('cp-cli-copy'),
   cliVersion: document.getElementById('cp-cli-version'),
+  cliAccountRow: document.getElementById('cp-cli-account-row'),
+  cliAccount: document.getElementById('cp-cli-account'),
+  cliAccountRefresh: document.getElementById('cp-cli-account-refresh'),
   cliUpdate: document.getElementById('cp-cli-update'),
   cliUpdateText: document.getElementById('cp-cli-update-text'),
   cliUpdateCmd: document.getElementById('cp-cli-update-cmd'),
@@ -817,6 +831,29 @@ function applyCliVersionInfo(vendorId, r) {
     proxyNote: cliProxyNoteText(r.proxyBypassed),
   });
 }
+// 目前 Claude CLI 登入的帳號：每次都請 helper 重讀（不快取）。舊的回覆（seq 已過期）一律丟掉。
+let cliAccountSeq = 0;
+async function loadCliAccount() {
+  const seq = ++cliAccountSeq;
+  el.cliAccount.dataset.state = 'loading';
+  el.cliAccount.textContent = '目前帳號：讀取中…';
+  el.cliAccountRefresh.disabled = true;
+  let r;
+  try {
+    r = await getCliAccount();
+  } catch (err) {
+    r = { ok: false, reason: err?.message || String(err) };
+  }
+  if (seq !== cliAccountSeq) return;
+  el.cliAccountRefresh.disabled = false;
+  if (r.ok && r.email) {
+    el.cliAccount.dataset.state = 'ok';
+    el.cliAccount.textContent = `目前帳號：${r.email}${r.plan ? `（${r.plan}）` : ''}`;
+  } else {
+    el.cliAccount.dataset.state = 'err';
+    el.cliAccount.textContent = `無法讀取帳號（${r.reason || r.error || '未知原因'}）`;
+  }
+}
 async function handleCliVersionCheck() {
   syncCurrentProviderDraftFromInputs();
   const ep = getActiveEndpoint(draftApiConfig);
@@ -971,6 +1008,10 @@ function renderCliPanel(prof) {
   el.cliBypass.closest('label').hidden = vendorId !== 'claude';
   renderCliStatus(vendorId);
   renderCliUpdate(vendorId);
+  // 目前登入的帳號：只有 Claude 顯示；設定視窗開啟 / 切到訂閱登入 / 換成 Claude 時重讀一次
+  el.cliAccountRow.hidden = vendorId !== 'claude';
+  if (vendorId === 'claude') void loadCliAccount();
+  else cliAccountSeq += 1; // 作廢還在路上的回覆
 }
 
 function renderSettingsModalProvider(providerId) {
@@ -1575,15 +1616,66 @@ function compressImageDataUrl(dataUrl, maxDim = 1280) {
       canvas.width = width;
       canvas.height = height;
       canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.84));
+      const out = canvas.toDataURL('image/jpeg', 0.84);
+      // 一律以 canvas 重新編碼為 JPEG；萬一輸出不是支援的格式就拒收，絕不原樣送出
+      if (isSupportedImageDataUrl(out)) resolve(out);
+      else {
+        showDrawToast('這張圖片無法轉成 JPEG，已略過', 'warn');
+        resolve(null);
+      }
     };
-    img.onerror = () => resolve(dataUrl);
+    // 瀏覽器無法解碼（例如 HEIC、TIFF）：拒收並提示，不把原始格式送給模型
+    img.onerror = () => {
+      showDrawToast('不支援這種圖片格式（例如 HEIC、TIFF），請先轉成 PNG 或 JPEG 再附加', 'warn');
+      resolve(null);
+    };
     img.src = dataUrl;
   });
 }
 
+/** 附加圖片（追加；超過上限只保留前面的並提示略過張數） */
+function addAttachedImages(dataUrls) {
+  const list = (Array.isArray(dataUrls) ? dataUrls : [dataUrls]).filter(Boolean);
+  if (list.length === 0) return;
+  const room = Math.max(0, MAX_IMAGES_PER_MESSAGE - attachedImages.length);
+  const accepted = list.slice(0, room);
+  const skipped = list.length - accepted.length;
+  if (accepted.length) attachedImages = [...attachedImages, ...accepted];
+  if (skipped > 0) {
+    showDrawToast(`最多 ${MAX_IMAGES_PER_MESSAGE} 張圖片，已略過 ${skipped} 張`, 'warn');
+  }
+  renderAttachmentBar();
+}
+
+/** 讀取多個圖片檔、壓縮後依序追加 */
+async function attachImageFiles(files) {
+  const imgs = Array.from(files || []).filter((f) => f?.type?.startsWith('image/'));
+  if (imgs.length === 0) return false;
+  const room = Math.max(0, MAX_IMAGES_PER_MESSAGE - attachedImages.length);
+  const take = imgs.slice(0, room);
+  const skippedFiles = imgs.length - take.length;
+  const urls = [];
+  for (const file of take) {
+    const raw = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+    if (raw) {
+      const url = await compressImageDataUrl(raw);
+      if (url) urls.push(url);
+    }
+  }
+  addAttachedImages(urls);
+  if (skippedFiles > 0) {
+    showDrawToast(`最多 ${MAX_IMAGES_PER_MESSAGE} 張圖片，已略過 ${skippedFiles} 張`, 'warn');
+  }
+  return true;
+}
+
 function renderAttachmentBar() {
-  if (!attachedImage && !attachedText) {
+  if (attachedImages.length === 0 && !attachedText) {
     el.attachmentBar.hidden = true;
     el.attachmentBar.innerHTML = '';
     updateSendButtonState();
@@ -1593,23 +1685,44 @@ function renderAttachmentBar() {
   el.attachmentBar.hidden = false;
   el.attachmentBar.innerHTML = '';
 
-  if (attachedImage) {
-    const thumb = document.createElement('img');
-    thumb.src = attachedImage;
-    thumb.className = 'cp-attach-thumb';
-    thumb.alt = '附加圖片預覽';
+  if (attachedImages.length > 0) {
+    const grid = document.createElement('div');
+    grid.className = 'cp-attach-grid';
+    attachedImages.forEach((url, i) => {
+      const item = document.createElement('div');
+      item.className = 'cp-attach-item';
+      const thumb = document.createElement('img');
+      thumb.src = url;
+      thumb.className = 'cp-attach-thumb';
+      thumb.alt = `附加圖片 ${i + 1}`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'cp-attach-rm';
+      rm.textContent = '✕';
+      rm.title = `移除第 ${i + 1} 張`;
+      rm.setAttribute('aria-label', `移除第 ${i + 1} 張圖片`);
+      rm.addEventListener('click', () => {
+        attachedImages = attachedImages.filter((_, k) => k !== i);
+        renderAttachmentBar();
+      });
+      item.append(thumb, rm);
+      grid.append(item);
+    });
     const info = document.createElement('span');
-    info.className = 'cp-attach-info';
-    info.textContent = '已附加圖表畫面（將連同問題傳送給視覺模型）';
-    const rmBtn = document.createElement('button');
-    rmBtn.type = 'button';
-    rmBtn.className = 'cp-icon-btn';
-    rmBtn.textContent = '✕';
-    rmBtn.addEventListener('click', () => {
-      attachedImage = null;
+    info.className = 'cp-attach-info cp-attach-count';
+    info.textContent = `${attachedImages.length}/${MAX_IMAGES_PER_MESSAGE}`;
+    info.title = '已附加圖表畫面（將連同問題傳送給視覺模型）';
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'cp-icon-btn';
+    clearBtn.textContent = '✕';
+    clearBtn.title = '移除全部圖片';
+    clearBtn.setAttribute('aria-label', '移除全部圖片');
+    clearBtn.addEventListener('click', () => {
+      attachedImages = [];
       renderAttachmentBar();
     });
-    el.attachmentBar.append(thumb, info, rmBtn);
+    el.attachmentBar.append(grid, info, clearBtn);
   } else if (attachedText) {
     const info = document.createElement('span');
     info.className = 'cp-attach-info';
@@ -1669,23 +1782,36 @@ function renderMessages() {
           <div class="cp-msg-acts">
             ${hasText ? `<button type="button" class="cp-msg-act-btn" data-save-msg-tpl="${m.id}" title="存成常用範本" aria-label="存成常用範本">${ICON_MSG_SAVE}</button>` : ''}
             ${hasText ? `<button type="button" class="cp-msg-act-btn" data-copy-msg="${m.id}" title="複製訊息" aria-label="複製訊息">${ICON_MSG_COPY}</button>` : ''}
-            <button type="button" class="cp-msg-act-btn" data-regen-msg="${m.id}" ${isGenerating ? 'disabled' : ''} title="重新生成回覆" aria-label="重新生成回覆">${ICON_MSG_REGEN}</button>
+            ${m.injectState ? '' : `<button type="button" class="cp-msg-act-btn" data-regen-msg="${m.id}" ${isGenerating ? 'disabled' : ''} title="重新生成回覆" aria-label="重新生成回覆">${ICON_MSG_REGEN}</button>`}
           </div>
         `;
         return `
-          <article class="cp-msg" data-id="${m.id}">
+          <article class="cp-msg${m.injectState === 'pending' ? ' cp-msg-pending' : ''}" data-id="${m.id}">
             <div class="cp-msg-head">
               ${buildUserAvatarHtml(prefs.userAvatar, prefs.userName)}
               <span class="cp-msg-who">${escapeHtml(getUserDisplayName(prefs.userName))}</span>
               ${userActsHtml}
             </div>
-            ${m.image ? `<img src="${m.image}" class="cp-msg-img" alt="附圖" />` : ''}
+            ${(() => {
+              const imgs = msgImages(m);
+              if (imgs.length === 0) return '';
+              return `<div class="cp-msg-imgs">${imgs.map((u, n) => `<img src="${u}" class="cp-msg-img" alt="附圖 ${n + 1}" />`).join('')}</div>`;
+            })()}
             ${
               m.pasted
                 ? `<div class="cp-pasted-badge"><span>${escapeHtml(m.pasted.label)}</span><span>${m.pasted.chars.toLocaleString()} 字</span></div>`
                 : ''
             }
             ${m.text ? `<div class="cp-msg-user-bubble">${escapeHtml(m.text)}</div>` : ''}
+            ${
+              m.injectState
+                ? `<div class="cp-msg-inject-bar"><span class="cp-inject-chip ${m.injectState === 'pending' ? 'pending' : 'injected'}">${m.injectState === 'pending' ? '等待插入' : '已插入'}</span>${
+                    m.injectState === 'pending'
+                      ? `<button type="button" class="cp-inject-rm" data-inject-rm="${escapeHtml(m.injectId)}" title="移除這則補充指令" aria-label="移除這則補充指令">✕</button>`
+                      : ''
+                  }</div>`
+                : ''
+            }
           </article>
         `;
       }
@@ -1835,13 +1961,12 @@ function askUserDestructiveConfirm(label, params) {
 // ── 7. 發送對話與執行多輪 Agent ──────────────────────────────
 function updateSendButtonState() {
   const hasContent =
-    el.promptInput.value.trim().length > 0 || !!attachedImage || !!attachedText;
-  el.sendIcon.toggleAttribute('hidden', isGenerating);
-  el.stopIcon.toggleAttribute('hidden', !isGenerating);
-  el.sendBtn.classList.toggle('stopping', isGenerating);
-  el.sendBtn.disabled = !isGenerating && !hasContent;
-  el.sendBtn.title = isGenerating ? '停止生成' : '送出訊息 (Enter)';
-  el.sendBtn.setAttribute('aria-label', isGenerating ? '停止生成' : '送出');
+    el.promptInput.value.trim().length > 0 || attachedImages.length > 0 || !!attachedText;
+  // 執行中送出鈕照常可用（訊息排入插入佇列）；停止改由獨立的停止鈕負責
+  el.sendBtn.disabled = !hasContent;
+  el.sendBtn.title = isGenerating ? '補充指令（會在下一個工具步驟插入，或於本輪結束後送出）(Enter)' : '送出訊息 (Enter)';
+  el.sendBtn.setAttribute('aria-label', isGenerating ? '補充指令' : '送出');
+  if (el.stopBtn) el.stopBtn.hidden = !isGenerating;
   if (el.pinnedBar) {
     for (const chip of el.pinnedBar.querySelectorAll('.cp-pinned-chip')) {
       chip.disabled = isGenerating;
@@ -1862,22 +1987,111 @@ function autoResizePrompt() {
 }
 
 async function persistCurrentSession() {
-  const finishedMsgs = uiMessages.filter((m) => !m.streaming);
+  // 等待插入的補充指令尚未送出，不存檔
+  const finishedMsgs = uiMessages.filter((m) => !m.streaming && m.injectState !== 'pending');
   if (finishedMsgs.length === 0) return;
   if (chartState.symbol) {
     sessionLastSymbol = chartState.symbol;
   }
   const firstUser = finishedMsgs.find((m) => m.role === 'user');
   const title = (firstUser?.text || '圖表對話').slice(0, 48);
-  await upsertSession({
-    id: sessionId,
-    title,
-    mode: activeMode,
-    lastSymbol: sessionLastSymbol || '',
-    updatedAt: Date.now(),
-    uiMessages: finishedMsgs.map((m) => ({ ...m, streaming: false })),
-    llmHistory: llmHistory.slice(-24),
+  try {
+    await upsertSession({
+      id: sessionId,
+      title,
+      mode: activeMode,
+      lastSymbol: sessionLastSymbol || '',
+      updatedAt: Date.now(),
+      uiMessages: finishedMsgs.map((m) => ({ ...m, streaming: false })),
+      llmHistory: llmHistory.slice(-24),
+    });
+  } catch (err) {
+    // 儲存空間不足等錯誤不可中斷對話：改以提示告知
+    showDrawToast(`對話紀錄儲存失敗：${err?.message || String(err)}`, 'warn');
+  }
+}
+
+// ── 執行中補充指令（插入佇列）──────────────────────────────
+/** 執行中按送出：把輸入框內容排入插入佇列，立刻顯示為使用者訊息（狀態「等待插入」） */
+function queueInjectFromComposer() {
+  if (!isGenerating) return;
+  if (attachedText) {
+    showComposerAlert('執行中補充指令不支援貼上的長文內容，請等本輪結束後再送出。');
+    return;
+  }
+  const typed = el.promptInput.value.trim();
+  const imgs = attachedImages.slice(0, MAX_IMAGES_PER_MESSAGE);
+  if (!typed && imgs.length === 0) return;
+  if (totalImageBase64Bytes(imgs) > MAX_TOTAL_IMAGE_BYTES) {
+    showDrawToast('圖片總大小超過 40 MB，請減少張數後再送出', 'warn');
+    return;
+  }
+  const item = injectQueue.push({ text: typed, images: imgs });
+  if (!item) return;
+  showComposerAlert('');
+  el.promptInput.value = '';
+  attachedImages = [];
+  renderAttachmentBar();
+  autoResizePrompt();
+  uiMessages.push({
+    id: createId(),
+    role: 'user',
+    text: typed || '請分析附加內容',
+    images: imgs.length ? imgs : undefined,
+    injectId: item.id,
+    injectState: 'pending',
   });
+  renderMessages();
+  scrollToBottom(true);
+}
+
+/** 移除一則尚未插入的補充指令（✕） */
+function removePendingInject(itemId) {
+  if (!injectQueue.remove(itemId)) return;
+  uiMessages = uiMessages.filter((m) => !(m.injectId === itemId && m.injectState === 'pending'));
+  renderMessages();
+}
+
+/** 已在工具邊界插入：狀態改為「已插入」，並把訊息移到本輪 AI 回覆之前（存檔順序：提問 → 補充 → 回覆） */
+function markInjectedBubbles(items, aiMsg) {
+  for (const it of items) {
+    const idx = uiMessages.findIndex((m) => m.injectId === it.id);
+    if (idx < 0) continue;
+    const [bubble] = uiMessages.splice(idx, 1);
+    bubble.injectState = 'injected';
+    const aiIdx = uiMessages.indexOf(aiMsg);
+    if (aiIdx >= 0) uiMessages.splice(aiIdx, 0, bubble);
+    else uiMessages.push(bubble);
+  }
+}
+
+/** 從畫面移除指定（尚未送出的）補充指令訊息 */
+function dropPendingBubbles(items) {
+  const ids = new Set(items.map((it) => it.id));
+  uiMessages = uiMessages.filter((m) => !(m.injectState === 'pending' && ids.has(m.injectId)));
+}
+
+/** 把補充指令退回輸入框與附圖列（停止、錯誤、開新對話等情況），不自動送出 */
+function restoreInjectItemsToComposer(items, notice = '尚未插入的補充指令已退回輸入框') {
+  if (!items?.length) return;
+  dropPendingBubbles(items);
+  const { text, images } = combineItems(items);
+  const current = el.promptInput.value.trim();
+  el.promptInput.value = [text, current].filter(Boolean).join('\n\n');
+  const merged = [...images, ...attachedImages];
+  if (merged.length > MAX_IMAGES_PER_MESSAGE) {
+    showDrawToast(`最多 ${MAX_IMAGES_PER_MESSAGE} 張圖片，已略過 ${merged.length - MAX_IMAGES_PER_MESSAGE} 張`, 'warn');
+  }
+  attachedImages = merged.slice(0, MAX_IMAGES_PER_MESSAGE);
+  renderAttachmentBar();
+  autoResizePrompt();
+  renderMessages();
+  if (notice) showDrawToast(notice, 'warn');
+}
+
+/** 清空插入佇列並退回輸入框（重新生成、開新對話、切換對話時使用，避免之後「幽靈送出」） */
+function restorePendingInjects() {
+  restoreInjectItemsToComposer(injectQueue.takeRest());
 }
 
 async function sendUserMessage(overrideText = null, options = {}) {
@@ -1895,16 +2109,27 @@ async function sendUserMessage(overrideText = null, options = {}) {
   }
 
   const typed = (overrideText !== null ? overrideText : el.promptInput.value).trim();
-  const img = options?.overrideImage ?? (overrideText !== null ? null : attachedImage);
+  const rawImgs = (
+    options?.overrideImages ?? (overrideText !== null ? [] : attachedImages)
+  ).slice(0, MAX_IMAGES_PER_MESSAGE);
+  // 不支援的格式（例如舊存檔裡未轉檔的 HEIC）一律不送出
+  const imgs = rawImgs.filter(isSupportedImageDataUrl);
+  if (imgs.length < rawImgs.length) {
+    showDrawToast(`已略過 ${rawImgs.length - imgs.length} 張不支援格式的圖片`, 'warn');
+  }
   const pasted = overrideText !== null ? null : attachedText;
-  if (!typed && !img && !pasted) return;
+  if (!typed && imgs.length === 0 && !pasted) return;
+  if (totalImageBase64Bytes(imgs) > MAX_TOTAL_IMAGE_BYTES) {
+    showDrawToast('圖片總大小超過 40 MB，請減少張數後再送出', 'warn');
+    return;
+  }
 
   await refreshChartContext();
 
   // 清除輸入欄與暫存附件
   if (overrideText === null) {
     el.promptInput.value = '';
-    attachedImage = null;
+    attachedImages = [];
     attachedText = null;
     renderAttachmentBar();
     autoResizePrompt();
@@ -1928,7 +2153,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
     id: createId(),
     role: 'user',
     text: typed || (transcriptMode ? '請將此逐字稿轉換為 Pine Script v6' : '請分析附加內容'),
-    image: img || undefined,
+    images: imgs.length ? imgs : undefined,
     pasted: pastedMeta || undefined,
   };
 
@@ -1949,13 +2174,15 @@ async function sendUserMessage(overrideText = null, options = {}) {
   const userHistEntry = {
     role: 'user',
     text: actualPromptForLlm,
-    image: img || undefined,
+    images: imgs.length ? imgs : undefined,
   };
   llmHistory.push(userHistEntry);
 
   isGenerating = true;
   const startedAt = Date.now();
   activeAbortController = new AbortController();
+  const injectedTexts = []; // 本輪在工具邊界插入的補充指令（回合結束後寫回 llmHistory）
+  let turnOutcome = 'ok';
   updateSendButtonState();
   renderMessages();
   scrollToBottom(true);
@@ -2019,6 +2246,16 @@ async function sendUserMessage(overrideText = null, options = {}) {
         renderMessages();
       },
       onRequestConfirm: askUserDestructiveConfirm,
+      // 工具邊界：取出等待中的純文字補充指令（帶圖片的留到本輪結束後送出）
+      takeInjected: () => {
+        const items = injectQueue.drainText();
+        if (items.length === 0) return '';
+        const text = items.map((it) => it.text).join('\n\n');
+        injectedTexts.push(text);
+        markInjectedBubbles(items, aiMsg);
+        renderMessages();
+        return text;
+      },
     });
 
     aiMsg.streaming = false;
@@ -2037,6 +2274,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
     }
     llmHistory.push({ role: 'assistant', text: out.text || aiMsg.text });
   } catch (err) {
+    turnOutcome = err?.name === 'AbortError' ? 'abort' : 'error';
     aiMsg.streaming = false;
     aiMsg.elapsedMs = Date.now() - startedAt;
     if (err?.name === 'AbortError') {
@@ -2047,7 +2285,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
       aiMsg.settingsHint = true;
       if (endpoint?.protocol === 'cli' && err?.code) {
         aiMsg.errCode = String(err.code);
-        aiMsg.text = cliErrorText(err.code, endpoint.cliVendor, endpoint.model, err.message);
+        aiMsg.text = cliErrorText(err.code, endpoint.cliVendor, endpoint.model, err.message, err.logDir);
         if (err.detail) aiMsg.errDetail = String(err.detail).slice(0, 300);
         if (err.code === 'SAFEGUARD_FLAGGED') {
           // 被擋的提問留在歷史裡會在之後每一輪重送、一再被擋：從對話記憶移除
@@ -2067,12 +2305,44 @@ async function sendUserMessage(overrideText = null, options = {}) {
       }
     }
   } finally {
+    // 停止時若 runAgentTurn 正常返回（例如 Pine 自動驗證中途被停止）也視為中止，避免把佇列自動送出
+    if (turnOutcome === 'ok' && activeAbortController?.signal?.aborted) turnOutcome = 'abort';
     isGenerating = false;
     activeAbortController = null;
+    // 已插入的補充指令接在本輪提問之後寫回歷史（user → assistant 仍交錯，順序：提問、補充、回覆）
+    if (injectedTexts.length) llmHistory = mergeInjectedIntoHistory(llmHistory, userHistEntry, injectedTexts);
+    // 尚未插入的：正常結束 → 合併成下一則訊息自動送出；停止或錯誤 → 退回輸入框
+    const restItems = injectQueue.takeRest();
+    if (turnOutcome === 'ok') dropPendingBubbles(restItems);
+    else restoreInjectItemsToComposer(restItems);
     updateSendButtonState();
     renderMessages();
     scrollToBottom(false);
     await persistCurrentSession();
+    if (turnOutcome === 'ok' && restItems.length) await sendQueuedFollowUp(restItems);
+  }
+}
+
+/** 回合結束後把沒插入的補充指令合併成一則訊息送出；無法送出時退回輸入框 */
+async function sendQueuedFollowUp(items) {
+  const { text, images, droppedImages } = combineItems(items);
+  if (
+    isGenerating ||
+    monitor?.isBusy() ||
+    !isEndpointConfigured(getActiveEndpoint(apiConfig)) ||
+    totalImageBase64Bytes(images) > MAX_TOTAL_IMAGE_BYTES
+  ) {
+    restoreInjectItemsToComposer(items, '補充指令無法自動送出，已退回輸入框');
+    return;
+  }
+  if (droppedImages > 0) {
+    showDrawToast(`補充指令最多 ${MAX_IMAGES_PER_MESSAGE} 張圖片，已略過 ${droppedImages} 張`, 'warn');
+  }
+  try {
+    await sendUserMessage(text, images.length ? { overrideImages: images } : {});
+  } catch (err) {
+    console.warn('[ChartPilot] 補充指令送出失敗', err);
+    restoreInjectItemsToComposer(items, '補充指令送出失敗，已退回輸入框');
   }
 }
 
@@ -2084,12 +2354,13 @@ function stopGeneration() {
 
 async function regenerateFromUserMessage(msgId) {
   if (isGenerating) return;
+  restorePendingInjects();
   const idx = uiMessages.findIndex((m) => m.id === msgId && m.role === 'user');
   if (idx < 0) return;
   const target = uiMessages[idx];
   const promptText = target.text || '';
-  const promptImage = target.image || null;
-  if (!promptText && !promptImage) return;
+  const promptImages = msgImages(target);
+  if (!promptText && promptImages.length === 0) return;
 
   // 截斷該則提問與其後的回覆，並重建對齊的 llmHistory
   const priorMsgs = uiMessages.slice(0, idx);
@@ -2097,13 +2368,22 @@ async function regenerateFromUserMessage(msgId) {
   llmHistory = [];
   for (let k = 0; k < priorMsgs.length; k++) {
     const m = priorMsgs[k];
+    if (m.role === 'user' && m.injectState === 'injected') {
+      // 執行中插入的補充指令：接回前一則提問（與當時送出的歷史一致，不產生連續兩則 user）
+      const prevUser = llmHistory[llmHistory.length - 1];
+      if (prevUser?.role === 'user') {
+        llmHistory[llmHistory.length - 1] = { ...prevUser, text: appendInjectedText(prevUser.text, m.text) };
+      }
+      continue;
+    }
+    if (m.role === 'user' && m.injectState === 'pending') continue;
     if (m.role === 'user') {
       // 被安全機制擋下的提問不放回歷史（否則之後每一輪都會再被擋）
       if (priorMsgs[k + 1]?.errCode === 'SAFEGUARD_FLAGGED') continue;
       llmHistory.push({
         role: 'user',
         text: m.text || '',
-        image: m.image || undefined,
+        images: msgImages(m).length ? msgImages(m) : undefined,
       });
     } else if (m.role === 'ai' && !m.failed && m.text) {
       llmHistory.push({
@@ -2112,7 +2392,7 @@ async function regenerateFromUserMessage(msgId) {
       });
     }
   }
-  await sendUserMessage(promptText, promptImage ? { overrideImage: promptImage } : {});
+  await sendUserMessage(promptText, promptImages.length ? { overrideImages: promptImages } : {});
 }
 
 function startNewChat() {
@@ -2121,7 +2401,7 @@ function startNewChat() {
   sessionLastSymbol = '';
   uiMessages = [];
   llmHistory = [];
-  attachedImage = null;
+  attachedImages = [];
   attachedText = null;
   editingTemplateId = null;
   activeTemplateCategory = 'pinned';
@@ -2130,6 +2410,8 @@ function startNewChat() {
   el.tplSearchInput.value = '';
   el.tplSearchClear.hidden = true;
   showComposerAlert('');
+  // 舊對話中等待插入的補充指令不帶進新對話自動送出：退回輸入框
+  restorePendingInjects();
   renderAttachmentBar();
   renderMessages();
   void renderTemplatesList();
@@ -2199,7 +2481,7 @@ async function executeTemplate(tpl) {
   }
 
   // F3 前置動作 2：執行前自動擷取圖表截圖
-  let overrideImage = null;
+  let overrideImages = null;
   if (isCopilot && tpl.autoCapture) {
     showComposerAlert('');
     const res = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' });
@@ -2207,10 +2489,12 @@ async function executeTemplate(tpl) {
       showComposerAlert(res?.error || '無法擷取圖表畫面，請確認 TradingView 圖表分頁已打開。');
       return;
     }
-    overrideImage = await compressImageDataUrl(res.dataUrl);
+    const shot = await compressImageDataUrl(res.dataUrl);
+    if (!shot) return;
+    overrideImages = [shot];
   }
 
-  await sendUserMessage(tpl.body, overrideImage ? { overrideImage } : {});
+  await sendUserMessage(tpl.body, overrideImages ? { overrideImages } : {});
 
   // F3 後置動作 3：執行完畢後自動將 AI 繪圖存到本機
   if (isCopilot && tpl.autoSaveLocal && chartState.connected) {
@@ -2607,6 +2891,7 @@ async function renderHistoryList() {
     `;
     item.querySelector(`[data-load-ses="${s.id}"]`).addEventListener('click', async () => {
       if (isGenerating) stopGeneration();
+      restorePendingInjects();
       // 市場監控紀錄由監控器獨佔寫入；開啟後繼續對話會另存成新對話，避免混進監控紀錄
       sessionId = s.id === MONITOR_SESSION_ID ? createId() : s.id;
       sessionLastSymbol = lastSym;
@@ -2955,6 +3240,7 @@ function bindEvents() {
   });
   el.cliUpdateBtn.addEventListener('click', () => { void handleCliUpdate(); });
   el.cliUpdateCheck.addEventListener('click', () => { void handleCliVersionCheck(); });
+  el.cliAccountRefresh.addEventListener('click', () => { void loadCliAccount(); });
   el.cliUpdateCopy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(el.cliUpdateCmd.value);
@@ -3179,8 +3465,7 @@ function bindEvents() {
       showComposerAlert(res?.error || '無法擷取圖表畫面，請確認 TradingView 圖表分頁已打開。');
       return;
     }
-    attachedImage = await compressImageDataUrl(res.dataUrl);
-    renderAttachmentBar();
+    addAttachedImages([await compressImageDataUrl(res.dataUrl)]);
     if (!el.promptInput.value.trim()) {
       el.promptInput.value = '請結合這張圖表截圖與 K 線數據，分析目前的趨勢結構、關鍵支撐壓力位與交易規劃。';
       autoResizePrompt();
@@ -3194,20 +3479,31 @@ function bindEvents() {
   // 附加檔案、剪貼簿貼圖／長文與語音輸入
   el.attachBtn.addEventListener('click', () => el.fileInput.click());
   el.fileInput.addEventListener('change', async () => {
-    const file = el.fileInput.files?.[0];
+    const files = Array.from(el.fileInput.files || []);
     el.fileInput.value = '';
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (files.length === 0) return;
+    if (!(await attachImageFiles(files))) {
       showComposerAlert('請選擇圖片檔案。');
-      return;
     }
-    const reader = new FileReader();
-    reader.onload = async () => {
-      attachedImage = await compressImageDataUrl(String(reader.result));
-      renderAttachmentBar();
-    };
-    reader.readAsDataURL(file);
   });
+
+  // 拖放圖片檔到輸入區：追加為附圖
+  const dropZone = el.promptInput.closest('.cp-composer') || el.promptInput.parentElement;
+  const hasImageFile = (e) =>
+    Array.from(e.dataTransfer?.items || []).some((it) => it.kind === 'file' && it.type.startsWith('image/'));
+  if (dropZone) {
+    dropZone.addEventListener('dragover', (e) => {
+      if (!hasImageFile(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    dropZone.addEventListener('drop', (e) => {
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+      if (files.length === 0) return;
+      e.preventDefault();
+      void attachImageFiles(files);
+    });
+  }
 
   el.voiceBtn.addEventListener('click', toggleVoiceInput);
 
@@ -3215,25 +3511,22 @@ function bindEvents() {
   el.promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!isGenerating) void sendUserMessage();
+      // 執行中按 Enter：排入插入佇列（下一個工具步驟插入，或本輪結束後送出）
+      if (isGenerating) queueInjectFromComposer();
+      else void sendUserMessage();
     }
   });
 
   el.promptInput.addEventListener('paste', (e) => {
     const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((it) => it.type.startsWith('image/'));
-    if (imgItem) {
-      const file = imgItem.getAsFile();
-      if (file) {
-        e.preventDefault();
-        const reader = new FileReader();
-        reader.onload = async () => {
-          attachedImage = await compressImageDataUrl(String(reader.result));
-          renderAttachmentBar();
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
+    const imgFiles = items
+      .filter((it) => it.type.startsWith('image/'))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      void attachImageFiles(imgFiles);
+      return;
     }
 
     const text = e.clipboardData?.getData('text') || '';
@@ -3251,8 +3544,12 @@ function bindEvents() {
   });
 
   el.sendBtn.addEventListener('click', () => {
-    if (isGenerating) stopGeneration();
+    if (isGenerating) queueInjectFromComposer();
     else void sendUserMessage();
+  });
+
+  el.stopBtn?.addEventListener('click', () => {
+    if (isGenerating) stopGeneration();
   });
 
   // 訊息區委派點擊：存成範本、複製整則訊息、重新生成、複製程式碼、載入至編輯器、展開／收合執行細節
@@ -3324,6 +3621,13 @@ function bindEvents() {
     if (regenMsgBtn) {
       const id = regenMsgBtn.getAttribute('data-regen-msg');
       if (id) void regenerateFromUserMessage(id);
+      return;
+    }
+
+    const injectRmBtn = e.target.closest('[data-inject-rm]');
+    if (injectRmBtn) {
+      const id = injectRmBtn.getAttribute('data-inject-rm');
+      if (id) removePendingInject(id);
       return;
     }
 
@@ -3431,7 +3735,7 @@ let monitorDismissedErrAt = 0;
 
 function monitorErrorText(err, endpoint) {
   if (endpoint?.protocol === 'cli' && err?.code) {
-    return cliErrorText(err.code, endpoint.cliVendor, endpoint.model, err.message);
+    return cliErrorText(err.code, endpoint.cliVendor, endpoint.model, err.message, err.logDir);
   }
   return err?.message || String(err);
 }

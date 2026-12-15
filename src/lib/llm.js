@@ -6,6 +6,7 @@
  *   3. 'gemini'    — Google Gemini 原生 /v1beta/models/{model}:streamGenerateContent 端點
  */
 import { streamCliTurn, testCliConnection } from './cli-bridge.js';
+import { msgImages, applyImageBudget } from './msg-images.js';
 
 /**
  * 智慧解析實際請求 URL（自動處理使用者是否填寫 /v1 或完整路徑）
@@ -227,11 +228,13 @@ function sanitizeGeminiSchema(schema) {
 /**
  * 將內部中性對話格式轉為 OpenAI messages 格式
  * 內部格式：
- *  - { role: 'user', text: string, image?: string }
+ *  - { role: 'user', text: string, images?: string[] }（舊版單張 image 由 msgImages 相容讀取）
+ * 每個請求最多 20 張圖：由新到舊計算，超出者在該訊息文字後改為 [image]（見 applyImageBudget）
  *  - { role: 'assistant', text: string, toolCalls?: [{ id, name, args }] }
  *  - { role: 'tool_results', results: [{ id, name, result }] }
  */
-function toOpenAiMessages(systemPrompt, history) {
+export function toOpenAiMessages(systemPrompt, history) {
+  history = applyImageBudget(history);
   const out = [];
   if (systemPrompt) {
     out.push({ role: 'system', content: systemPrompt });
@@ -239,12 +242,13 @@ function toOpenAiMessages(systemPrompt, history) {
 
   for (const msg of history) {
     if (msg.role === 'user') {
-      if (msg.image) {
+      const imgs = msgImages(msg);
+      if (imgs.length > 0) {
         out.push({
           role: 'user',
           content: [
-            { type: 'text', text: msg.text || '請分析這張圖表' },
-            { type: 'image_url', image_url: { url: msg.image, detail: 'high' } },
+            { type: 'text', text: msg.text || (imgs.length > 1 ? '請分析這些圖表' : '請分析這張圖表') },
+            ...imgs.map((url) => ({ type: 'image_url', image_url: { url, detail: 'high' } })),
           ],
         });
       } else {
@@ -279,13 +283,14 @@ function toOpenAiMessages(systemPrompt, history) {
 /**
  * 將內部中性對話格式轉為 Anthropic Messages API 格式
  */
-function toAnthropicMessages(history) {
+export function toAnthropicMessages(history) {
+  history = applyImageBudget(history);
   const out = [];
   for (const msg of history) {
     if (msg.role === 'user') {
       const blocks = [];
-      if (msg.image) {
-        const parsed = parseDataUrl(msg.image);
+      for (const url of msgImages(msg)) {
+        const parsed = parseDataUrl(url);
         if (parsed) {
           blocks.push({
             type: 'image',
@@ -298,7 +303,14 @@ function toAnthropicMessages(history) {
         }
       }
       blocks.push({ type: 'text', text: msg.text || '請分析' });
-      out.push({ role: 'user', content: blocks });
+      // 緊接在 tool_result 之後的使用者訊息（執行中插入的指令、上限總結指示）併入同一個 user 回合，
+      // 維持 user / assistant 交錯；tool_result 區塊仍在最前面。
+      const prev = out[out.length - 1];
+      if (prev?.role === 'user' && Array.isArray(prev.content) && prev.content.some((b) => b.type === 'tool_result')) {
+        prev.content.push(...blocks);
+      } else {
+        out.push({ role: 'user', content: blocks });
+      }
     } else if (msg.role === 'assistant') {
       const blocks = [];
       if (msg.text) {
@@ -334,13 +346,14 @@ function toAnthropicMessages(history) {
 /**
  * 將內部中性對話格式轉為 Google Gemini contents 格式
  */
-function toGeminiContents(history) {
+export function toGeminiContents(history) {
+  history = applyImageBudget(history);
   const contents = [];
   for (const msg of history) {
     if (msg.role === 'user') {
       const parts = [];
-      if (msg.image) {
-        const parsed = parseDataUrl(msg.image);
+      for (const url of msgImages(msg)) {
+        const parsed = parseDataUrl(url);
         if (parsed) {
           parts.push({
             inlineData: {
@@ -351,7 +364,13 @@ function toGeminiContents(history) {
         }
       }
       parts.push({ text: msg.text || '請分析' });
-      contents.push({ role: 'user', parts });
+      // 緊接在 functionResponse 之後的使用者訊息併入同一個 user 內容（functionResponse 在前）
+      const prev = contents[contents.length - 1];
+      if (prev?.role === 'user' && Array.isArray(prev.parts) && prev.parts.some((p) => p.functionResponse)) {
+        prev.parts.push(...parts);
+      } else {
+        contents.push({ role: 'user', parts });
+      }
     } else if (msg.role === 'assistant') {
       const parts = [];
       if (msg.text) parts.push({ text: msg.text });

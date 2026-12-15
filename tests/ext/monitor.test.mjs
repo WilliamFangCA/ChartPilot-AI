@@ -392,7 +392,7 @@ test('A12 restart with enabled=true: no run until now+interval; resumed flag; ma
   assert.equal(m.getStatus().resumed, false);
   // manifest not touched by this feature
   const mf = JSON.parse(fs.readFileSync(new URL('../../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(mf.permissions, ['storage', 'activeTab', 'clipboardWrite', 'sidePanel', 'nativeMessaging']);
+  assert.deepEqual(mf.permissions, ['storage', 'activeTab', 'clipboardWrite', 'sidePanel', 'nativeMessaging', 'unlimitedStorage']);
 });
 
 test('M1 onMonitorTick: called after each successful run with {symbol, resolution}; not for skips; errors swallowed', async () => {

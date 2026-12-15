@@ -83,7 +83,7 @@ for (const vendor of ['claude', 'codex']) {
   });
 }
 
-test('A3 codex: explicit model is passed; image goes via -i, claude drops it', async () => {
+test('A3 codex: explicit model is passed; image goes via -i, claude gets it as a stream-json image block', async () => {
   const cx = await scenario('codex', 'tools', { over: { model: 'gpt-6-luna', images: [{ mediaType: 'image/png', base64: PNG }] } });
   assert.equal(cx.log[0].model, 'gpt-6-luna');
   assert.ok(cx.log[0].image.endsWith('img0.png'));
@@ -91,7 +91,9 @@ test('A3 codex: explicit model is passed; image goes via -i, claude drops it', a
   assert.deepEqual(cx.log[0].problems, []);
   const cl = await scenario('claude', 'tools', { over: { images: [{ mediaType: 'image/png', base64: PNG }] } });
   assert.equal(cl.terminal.type, 'done');
-  assert.equal(cl.terminal.imageDropped, true);
+  assert.equal(cl.terminal.imageDropped, false);
+  assert.equal(cl.log[0].imageBlocks, 1);
+  assert.deepEqual(cl.log[0].problems, []);
 });
 
 // ---------------------------------------------------------------- A4

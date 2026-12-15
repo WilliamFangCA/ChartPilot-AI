@@ -7,9 +7,9 @@ globalThis.chrome = { storage: { local: { get: async () => ({}), set: async () =
 const S = await import('../../src/lib/storage.js');
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/old-storage.json', import.meta.url), 'utf8'));
 
-test('B1 manifest: only nativeMessaging added to permissions', () => {
+test('B1 manifest: nativeMessaging + unlimitedStorage added to permissions', () => {
   const m = JSON.parse(fs.readFileSync(new URL('../../manifest.json', import.meta.url), 'utf8'));
-  assert.deepEqual(m.permissions, ['storage', 'activeTab', 'clipboardWrite', 'sidePanel', 'nativeMessaging']);
+  assert.deepEqual(m.permissions, ['storage', 'activeTab', 'clipboardWrite', 'sidePanel', 'nativeMessaging', 'unlimitedStorage']);
   assert.equal(m.key, undefined, 'no "key" in manifest (plan.md P1)');
   assert.deepEqual(m.host_permissions, ['https://*/*', 'http://*/*']);
 });

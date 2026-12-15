@@ -7,9 +7,11 @@
  */
 
 import { CLI_VENDORS, resolveCliVendorId, clampCliEffort } from './storage.js';
+import { msgImages, MAX_IMAGES_PER_MESSAGE } from './msg-images.js';
+import { frameInjected } from './inject-queue.js';
 
 export const NATIVE_HOST = 'com.chartpilot.helper';
-export const CLI_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 1200000, toolTimeoutMs: 300000 };
+export const CLI_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 2700000, toolTimeoutMs: 300000 };
 export const MAX_PROMPT_CHARS = 300000;
 export const MAX_TOOL_RESULT_CHARS = 16 * 1024 * 1024;
 export const CANCEL_GRACE_MS = 3000;
@@ -69,8 +71,18 @@ const CLI_ERROR_HELP = {
   EXT_RELOAD_NEEDED: '請在 chrome://extensions 重新載入 ChartPilot',
 };
 
-/** 錯誤碼 → 繁體中文說明；未知碼回傳 fallback（通常是原訊息），沒有 fallback 則回傳碼本身 */
-export function cliErrorText(code, vendorId, model, fallback) {
+/**
+ * 錯誤碼 → 繁體中文說明；未知碼回傳 fallback（通常是原訊息），沒有 fallback 則回傳碼本身。
+ * 有 logDir（helper 的本回合紀錄資料夾）時，文字最後多一行「紀錄：<logDir>」。
+ */
+export function cliErrorText(code, vendorId, model, fallback, logDir) {
+  const text = cliErrorBase(code, vendorId, model, fallback);
+  const dir = typeof logDir === 'string' ? logDir.trim() : '';
+  if (!dir) return text;
+  return text ? `${text}\n紀錄：${dir}` : `紀錄：${dir}`;
+}
+
+function cliErrorBase(code, vendorId, model, fallback) {
   const tpl = Object.prototype.hasOwnProperty.call(CLI_ERROR_HELP, code) ? CLI_ERROR_HELP[code] : '';
   if (!tpl) return fallback || String(code || '');
   const v = CLI_VENDORS[resolveCliVendorId(vendorId)];
@@ -94,12 +106,12 @@ function parseDataUrl(dataUrl) {
 
 /**
  * 把中性對話歷史轉成單一 prompt 文字（CLI 每回合都是全新行程，沒有跨回合記憶）。
- * 只取 user / assistant；較舊的圖片以 "[image]" 代替，最後一則 user 的圖片以 images 傳出。
+ * 只取 user / assistant；較舊的圖片以 "[image]" 代替（每張一個），最後一則 user 的所有圖片（最多 20 張）以 images 傳出。
  * @returns {{ prompt: string, images: Array<{mediaType:string, base64:string}> }}
  */
 export function buildCliPrompt(history) {
   const items = (Array.isArray(history) ? history : []).filter(
-    (m) => m && (m.role === 'user' || m.role === 'assistant') && (String(m.text || '').trim() || (m.role === 'user' && m.image)),
+    (m) => m && (m.role === 'user' || m.role === 'assistant') && (String(m.text || '').trim() || (m.role === 'user' && msgImages(m).length > 0)),
   );
   const images = [];
   if (items.length === 0) return { prompt: '', images };
@@ -108,13 +120,16 @@ export function buildCliPrompt(history) {
   const lastIsUser = last.role === 'user';
   const head = lastIsUser ? items.slice(0, -1) : items;
   let tail = lastIsUser ? String(last.text || '') : '';
-  if (lastIsUser && last.image) {
-    const img = parseDataUrl(last.image);
-    if (img) images.push(img);
+  if (lastIsUser) {
+    for (const url of msgImages(last).slice(0, MAX_IMAGES_PER_MESSAGE)) {
+      const img = parseDataUrl(url);
+      if (img) images.push(img);
+    }
   }
 
   const lines = head.map((m) => {
-    const body = String(m.text || '') + (m.image ? `${m.text ? ' ' : ''}[image]` : '');
+    const n = msgImages(m).length;
+    const body = String(m.text || '') + (n ? `${m.text ? ' ' : ''}${Array(n).fill('[image]').join(' ')}` : '');
     return `[${m.role}] ${body}`;
   });
 
@@ -146,6 +161,31 @@ function packToolResult(out) {
 }
 
 /**
+ * 把執行中插入的使用者文字接在工具結果之後。沒有插入文字時原樣回傳 wire（行為不變）；
+ * 有的話回傳字串：工具結果 JSON（或原字串）＋空行＋加上前綴的使用者指令。
+ */
+export function withInjectedText(wire, takeInjected) {
+  if (typeof takeInjected !== 'function') return wire;
+  let injected = '';
+  try {
+    injected = String(takeInjected() ?? '').trim();
+  } catch (_) {
+    injected = '';
+  }
+  if (!injected) return wire;
+  let base = '';
+  if (typeof wire === 'string') base = wire;
+  else {
+    try {
+      base = JSON.stringify(wire) ?? '';
+    } catch (_) {
+      base = '';
+    }
+  }
+  return `${base}\n\n${frameInjected(injected)}`;
+}
+
+/**
  * 跑一個完整的 CLI 回合（含工具呼叫往返）。
  * @returns {Promise<{ text: string, thinking: string, stopReason: string }>}
  */
@@ -162,6 +202,7 @@ export function runCliToolLoop({
   onTextDelta,
   onToolStart,
   onToolEnd,
+  takeInjected,
 }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -301,7 +342,9 @@ export function runCliToolLoop({
           const packed = packToolResult(out);
           showPhase('AI 根據工具結果繼續處理', true);
           onToolEnd?.({ id: callId, name, label, status: packed.status, result: packed.result });
-          if (!finished) post({ type: 'toolResult', turnId, callId, isError: packed.isError, result: packed.wire });
+          // 工具邊界：使用者在執行中補充的文字附在這次工具結果後面（helper 收到字串會原樣交給 CLI）
+          const wire = finished ? packed.wire : withInjectedText(packed.wire, takeInjected);
+          if (!finished) post({ type: 'toolResult', turnId, callId, isError: packed.isError, result: wire });
           break;
         }
         case 'done': {
@@ -315,6 +358,7 @@ export function runCliToolLoop({
         }
         case 'error': {
           const e = makeError(msg.code || 'CLI_ERROR', msg.message || '本機 CLI 發生錯誤', msg.detail || '');
+          if (typeof msg.logDir === 'string' && msg.logDir) e.logDir = msg.logDir; // 側欄在錯誤文字後附「紀錄：<資料夾>」
           if (e.code === 'CLI_OUTDATED') {
             // 側欄用這些欄位顯示「一鍵更新」按鈕與手動指令
             e.cliVendor = typeof msg.vendor === 'string' ? msg.vendor : vendor;

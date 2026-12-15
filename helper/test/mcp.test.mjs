@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { startBridge, pipeName, newSecret } from '../lib/mcp-server.mjs';
+import { startBridge, pipeName, newSecret, TOOL_META } from '../lib/mcp-server.mjs';
 import { HELPER, TOOLS, mkTmp, rmTmp } from './helpers.mjs';
 
 async function setup(secretForBridge) {
@@ -61,7 +61,8 @@ test('A2 initialize echoes protocolVersion; tools/list = bridge tools; tools/cal
     assert.equal(init.result.protocolVersion, '2099-01-01');
     assert.ok(init.result.capabilities.tools);
     const list = await s.req('tools/list', {});
-    assert.deepEqual(list.result.tools, s.tools);
+    assert.deepEqual(list.result.tools, s.tools.map((t) => ({ ...t, _meta: TOOL_META })));
+    assert.equal(list.result.tools[0]._meta['anthropic/maxResultSizeChars'], 200000); // CLI keeps big results inline
     const call = await s.req('tools/call', { name: 'get_price', arguments: { symbol: 'AAPL' } });
     assert.equal(call.result.isError, false);
     assert.equal(call.result.content[0].text, 'echo:{"symbol":"AAPL"}');

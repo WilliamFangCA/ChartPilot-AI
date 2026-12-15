@@ -44,7 +44,7 @@ export function startMsg(vendor, over = {}) {
     prompt: 'hello',
     images: [],
     tools: TOOLS,
-    limits: { maxToolCalls: 150, turnTimeoutMs: 1_200_000, toolTimeoutMs: 300_000 },
+    limits: { maxToolCalls: 150, turnTimeoutMs: 2_700_000, toolTimeoutMs: 300_000 },
     ...over,
   };
 }
@@ -84,6 +84,7 @@ export function startHelper(opts = {}) {
     ...process.env,
     TEMP: tmp,
     TMP: tmp,
+    LOCALAPPDATA: path.join(tmp, 'localappdata'), // turn logs go here, never into the real %LOCALAPPDATA%
     CHARTPILOT_CLAUDE_CLI: MOCK_CLAUDE,
     CHARTPILOT_CODEX_CLI: MOCK_CODEX,
     CHARTPILOT_AGY_CLI: MOCK_AGY,

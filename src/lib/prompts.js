@@ -101,7 +101,8 @@ export function buildPineSystemPrompt(context = {}) {
    - 若使用 \`request.security()\` 讀取高時框資料，請確保不洩漏未收盤未來數據（例如搭配 \`barmerge.lookahead_off\` 與確認棒）。
 7. **輸出格式**：
    - 完整程式碼請包在單一 \`\`\`pine 程式碼區塊內。
-   - 若使用者要求修改或檢查編輯器裡現有的腳本，請先呼叫 \`pine_read_script\` 與 \`pine_get_errors\` 讀取現有內容，再針對需求精準修改。`;
+   - 若使用者要求修改或檢查編輯器裡現有的腳本，請先呼叫 \`pine_read_script\` 與 \`pine_get_errors\` 讀取現有內容，再針對需求精準修改。
+   - 長腳本的 \`pine_read_script\` 會分段回傳（\`truncated: true\`）：請依 \`next_start_line\` 帶 \`start_line\` 繼續呼叫，直到 \`truncated\` 為 false（或已讀到要修改的段落與相關宣告），讀完再修改；不可只憑第一段就猜測其餘內容。\`code\` 是原文（行首沒有行號），\`pine_edit_script\` 的 \`old_text\` 請直接複製原文。`;
 }
 
 export function buildInlineEditPrompt(currentCode, instruction) {
