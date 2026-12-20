@@ -9,6 +9,17 @@ import {
   isSupportedImageDataUrl,
   totalImageBase64Bytes,
 } from '../lib/msg-images.js';
+import {
+  FILE_INPUT_ACCEPT,
+  isTextAttachment,
+  decodeTextFile,
+  makeAttachment,
+  buildFilesPrompt,
+  fitFilesToLimits,
+  MAX_FILES_PER_MESSAGE,
+  MAX_FILE_CHARS,
+  MAX_TOTAL_FILE_CHARS,
+} from '../lib/msg-files.js';
 import { createInjectQueue, combineItems, mergeInjectedIntoHistory, appendInjectedText } from '../lib/inject-queue.js';
 import {
   PROVIDER_PRESETS,
@@ -37,6 +48,10 @@ import {
   clearAllSessions,
   getLocalDrawingsForSymbol,
   saveLocalDrawingsForSymbol,
+  deleteLocalDrawingsForSymbol,
+  getPineVersions,
+  addPineVersion,
+  finalizePineLoopVersions,
 } from '../lib/storage.js';
 import { resolveApiEndpointUrl, testEndpointConnection } from '../lib/llm.js';
 import { cliErrorText, checkCliVersion, runCliUpdate } from '../lib/cli-bridge.js';
@@ -53,12 +68,47 @@ import { buildTranscriptToPinePrompt } from '../lib/prompts.js';
 import { renderMarkdown, escapeHtml } from '../lib/markdown.js';
 import { initLearningPanel } from './learning-panel.js';
 import { getUpdateStatus } from '../lib/update-check.js';
+import {
+  buildAnalysisExport,
+  buildExportFilenames,
+  dataUrlToBytes,
+} from '../lib/analysis-export.js';
+import {
+  createAutoLoadGuard,
+  isSymbolChange,
+  makeAutoLoadKey,
+  mergeSavedSpecs,
+  planTurnSave,
+  sameSymbol,
+  shouldReplaceSaved,
+  turnTouchedDrawings,
+} from '../lib/drawing-keep.js';
+import {
+  PINE_LOOP_MAX_ROUNDS,
+  VERSION_STATUS_TEXT,
+  autoSendState,
+  buildAutoTurnLabel,
+  buildCompileFixPrompt,
+  buildScreenshotJudgePrompt,
+  checkLoopContext,
+  createLoopState,
+  decideAfterCheck,
+  decideAfterTurn,
+  loopResultText,
+  loopSleep,
+  makeVersionEntry,
+  pineVersionFilename,
+  shouldStartLoop,
+  summarizeStudyValues,
+  turnWroteCode,
+} from '../lib/pine-loop.js';
 
 // ── 訊息操作列圖示（S3 存成範本 / C1 複製 / R1 重新生成）──────
 const ICON_MSG_SAVE = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 const ICON_MSG_COPY = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 const ICON_MSG_REGEN = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 3v5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_MSG_CHECK = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ICON_MSG_EXPORT = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+const ICON_MSG_CHECK =`<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 // ── 應用全域狀態 ─────────────────────────────────────────────
 let apiConfig = null;
@@ -69,6 +119,7 @@ let activeSettingsTab = 'api';
 let prefs = {
   confirmDestructive: true,
   autoVerifyPine: true,
+  pineLoopBack: true,
   defaultMode: 'copilot',
   chatFontSize: 13,
   uiFontSize: 12,
@@ -85,12 +136,19 @@ let uiMessages = []; // [{ id, role: 'user'|'ai', text, images?, pasted?, stream
 let llmHistory = []; // 傳給 LLM 的標準對話歷史
 let isGenerating = false;
 let activeAbortController = null;
+// P4：Pine loop back 自動檢查迴圈狀態（見 src/lib/pine-loop.js）
+let pineLoop = null; // createLoopState() 的結果；null = 沒有進行中的迴圈
+let pineLoopAbort = null; // 檢查階段（加到圖表、等待、截圖）的 AbortController
+let pineLoopBusy = false; // 檢查階段進行中（停止鍵可中止）
+let pineLoopLastResult = ''; // 最近一次迴圈結果（顯示在開關旁）
+let pineVersionsCache = [];
 // 執行中送出的訊息：下一個工具邊界插入；沒插入的在回合結束後自動送出（停止／錯誤時退回輸入框）
 const injectQueue = createInjectQueue();
 
 let chartState = { connected: false, symbol: '', interval: '', charts: [], activeIndex: 0 };
 let attachedImages = []; // 待送出的附圖（最多 MAX_IMAGES_PER_MESSAGE 張）
 let attachedText = null;
+let attachedFiles = []; // 待送出的文字／JSON 檔案 [{ name, chars, truncated, text }]
 let transcriptMode = false;
 let editingTemplateId = null;
 let draggingTemplateId = null;
@@ -239,6 +297,7 @@ const el = {
   cliProxyNote: document.getElementById('cp-cli-proxy-note'),
   prefConfirm: document.getElementById('cp-pref-confirm'),
   prefVerifyPine: document.getElementById('cp-pref-verify-pine'),
+  prefPineLoop: document.getElementById('cp-pref-pine-loop'),
   tempSlider: document.getElementById('cp-temp-slider'),
   tempVal: document.getElementById('cp-temp-val'),
   effortSelect: document.getElementById('cp-effort-select'),
@@ -306,6 +365,13 @@ const el = {
   updateNoticeLink: document.getElementById('cp-update-notice-link'),
   updateNoticeHint: document.getElementById('cp-update-notice-hint'),
   pinnedBar: document.getElementById('cp-pinned-bar'),
+  pineLoopBar: document.getElementById('cp-pine-loop-bar'),
+  pineLoopCheck: document.getElementById('cp-pine-loop-check'),
+  pineLoopStatus: document.getElementById('cp-pine-loop-status'),
+  pineVersionsBtn: document.getElementById('cp-pine-versions-btn'),
+  pineVersionsModal: document.getElementById('cp-pine-versions-modal'),
+  pineVersionsClose: document.getElementById('cp-pine-versions-close'),
+  pineVersionsList: document.getElementById('cp-pine-versions-list'),
   resetTplBtn: document.getElementById('cp-reset-tpl-btn'),
   addTplBtn: document.getElementById('cp-add-tpl-btn'),
   tplTabs: document.getElementById('cp-tpl-tabs'),
@@ -508,6 +574,9 @@ async function execOnChart(tool, params = {}) {
   }
 }
 
+// D3：上一次看到的商品；換了商品就重置該商品的「自動載入一次」防護，A→B→A 回到 A 時才會再載入
+let lastSeenChartSymbol = '';
+
 async function refreshChartContext() {
   try {
     const res = await chrome.runtime.sendMessage({ type: 'PANEL_CONTEXT' });
@@ -529,13 +598,19 @@ async function refreshChartContext() {
   } catch (_) {
     chartState.connected = false;
   }
+  if (isSymbolChange(lastSeenChartSymbol, chartState.symbol)) {
+    autoLoadGuard.resetSymbol(chartState.symbol);
+  }
+  if (chartState.symbol) lastSeenChartSymbol = chartState.symbol;
   renderChartBar();
   void maybeAutoLoadLocalDrawings();
 }
 
 // ── 自動載入本機繪圖：切換商品或 TradingView 重新整理後，若本機有存檔就直接畫回圖表 ──
-// 以「頁面工作階段 ID + 商品」為單位只自動載入一次，使用者按「清除 AI 繪圖」後不會又被自動畫回來。
-const autoLoadedKeys = new Set();
+// 以「頁面工作階段 ID + 商品」為單位只自動載入一次（使用者按「清除 AI 繪圖」後不會又被自動畫回來）；
+// 但偵測到商品切換時會重置新商品的防護（見 refreshChartContext），所以切走再切回來會再載入。
+// 圖上已有 AI 繪圖（get_ai_drawings 已剔除不在圖上的幽靈項目）時不載入，因此不會重複繪製。
+const autoLoadGuard = createAutoLoadGuard();
 let autoLoadInFlight = false;
 
 async function maybeAutoLoadLocalDrawings() {
@@ -548,9 +623,9 @@ async function maybeAutoLoadLocalDrawings() {
 
     const cur = await execOnChart('get_ai_drawings', {});
     if (cur.status !== 'ok') return;
-    const key = `${cur.result?.bridgeSession || 'na'}|${cur.result?.symbol || chartState.symbol}`;
-    if (autoLoadedKeys.has(key)) return;
-    autoLoadedKeys.add(key);
+    const key = makeAutoLoadKey(cur.result?.bridgeSession, cur.result?.symbol || chartState.symbol);
+    if (autoLoadGuard.has(key)) return;
+    autoLoadGuard.add(key);
 
     // 圖上已經有本擴充功能的 AI 繪圖（例如剛請 AI 畫好）就不覆蓋
     if ((cur.result?.count || 0) > 0) return;
@@ -690,6 +765,127 @@ async function handleSaveToLocal() {
   });
 }
 
+/**
+ * D2：AI 回合結束後自動把圖上目前的 AI 繪圖存到本機（cp_local_drawings），切換商品再回來才有東西可還原。
+ * 條件見 planTurnSave：本輪有成功執行繪圖工具（或 clear_ai_drawings 清到零張），且商品與回合開始時相同。
+ * 每個符合條件的回合只寫一次；失敗只吞掉（仍可手動按「儲存本機」）。
+ */
+async function autoSaveAiDrawingsAfterTurn(tools, startSymbol, { preCleared = false } = {}) {
+  try {
+    const ran = (Array.isArray(tools) ? tools : []).filter((t) => t && t.status === 'ok');
+    // 先用工具清單快速排除（多數回合沒畫圖，不必再問圖表）；範本先清舊圖（preCleared）也要存
+    if (!preCleared && !turnTouchedDrawings(ran)) return;
+    if (!chartState.connected || !startSymbol) return;
+    const res = await execOnChart('get_ai_drawings', {});
+    if (res.status !== 'ok') return;
+    const endSymbol = res.result?.symbol || '';
+    const specs = Array.isArray(res.result?.specs) ? res.result.specs : [];
+    const plan = planTurnSave({ startSymbol, endSymbol, tools: ran, specsCount: specs.length, preCleared });
+    if (!plan.save) return;
+    // X1：本輪有清除工具 → 以目前圖上為準（取代）；否則與已存的合併去重，避免存檔被縮小
+    // P8：remove_drawing（D1）或範本先清舊圖（D2）也改用取代，被刪／被清的圖不會從已存清單復活
+    const cleared = shouldReplaceSaved(ran, { preCleared });
+    let saved = null;
+    if (!cleared) saved = await getLocalDrawingsForSymbol(endSymbol).catch(() => null);
+    const toSave = mergeSavedSpecs({ saved: saved?.specs, current: specs, cleared });
+    await saveLocalDrawingsForSymbol(endSymbol, toSave);
+    showDrawToast(
+      toSave.length
+        ? `✓ 已自動保留 ${toSave.length} 個 AI 繪圖（${shortSymbol(endSymbol)}），切換商品再回來會自動還原`
+        : `已清空 ${shortSymbol(endSymbol)} 的本機 AI 繪圖存檔`,
+      'ok'
+    );
+    void refreshDrawBarState();
+  } catch (_) {
+    // 自動保留失敗不打擾使用者
+  }
+}
+
+// ── D4：匯出分析（JSON + 截圖 .jpg + 每個 Pine 區塊一個 .pine）──────────
+let exportBusy = false;
+
+function downloadBlobFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function exportAnalysisForMessage(msg, btn) {
+  if (exportBusy) return;
+  const text = (msg?.text || '').trim();
+  if (!text) return;
+  exportBusy = true;
+  if (btn) btn.disabled = true;
+  try {
+    await refreshChartContext();
+    const sym = msg.symbol || chartState.symbol || sessionLastSymbol || '';
+    const interval = msg.interval || (sameSymbol(sym, chartState.symbol) ? chartState.interval : '') || '';
+
+    // 截圖：與 📷 按鈕同一條路徑（CAPTURE_CHART）。圖表現在顯示的不是這則分析的商品時不截（避免附上錯誤的圖）
+    let screenshot = null;
+    let screenshotNote = '';
+    if (!chartState.connected) {
+      screenshotNote = '未偵測到 TradingView 圖表，未附截圖';
+    } else if (sym && chartState.symbol && !sameSymbol(sym, chartState.symbol)) {
+      screenshotNote = `圖表目前顯示 ${shortSymbol(chartState.symbol)}，與此分析的 ${shortSymbol(sym)} 不同，未附截圖`;
+    } else {
+      try {
+        const res = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' });
+        if (res?.ok && res.dataUrl) screenshot = res.dataUrl;
+        else screenshotNote = res?.error || '擷取圖表畫面失敗';
+      } catch (err) {
+        screenshotNote = `擷取圖表畫面失敗：${err?.message || String(err)}`;
+      }
+    }
+
+    let drawings = null;
+    try {
+      drawings = sym ? await getLocalDrawingsForSymbol(sym) : null;
+    } catch (_) {}
+
+    const created = msg.startedAt || Date.now();
+    const data = buildAnalysisExport({
+      symbol: sym,
+      interval,
+      text: msg.text || '',
+      drawings,
+      screenshot,
+      screenshotNote,
+      now: created,
+      exportedAt: Date.now(),
+    });
+    const names = buildExportFilenames({ symbol: sym, date: created, pineCount: data.pineBlocks.length });
+
+    const files = [{ name: names.json, blob: new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }) }];
+    const img = screenshot ? dataUrlToBytes(screenshot) : null;
+    if (img) files.push({ name: names.jpg, blob: new Blob([img.bytes], { type: img.mime || 'image/jpeg' }) });
+    data.pineBlocks.forEach((code, i) => {
+      files.push({ name: names.pine[i], blob: new Blob([code], { type: 'text/plain;charset=utf-8' }) });
+    });
+    for (let i = 0; i < files.length; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 250)); // 連續下載間隔一下，避免瀏覽器擋掉
+      downloadBlobFile(files[i].blob, files[i].name);
+    }
+    const parts = [`${files.length} 個檔案`];
+    if (data.pineBlocks.length) parts.push(`${data.pineBlocks.length} 個 Pine`);
+    parts.push(`${data.drawings.count} 個繪圖規格`);
+    showDrawToast(
+      `✓ 已匯出分析：${parts.join('、')}${screenshot ? '' : `（${screenshotNote || '未附截圖'}）`}`,
+      screenshot ? 'ok' : 'warn'
+    );
+  } catch (err) {
+    showDrawToast(`匯出分析失敗：${err?.message || String(err)}`, 'err');
+  } finally {
+    exportBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function handleLoadFromLocal() {
   await runDrawAction(el.loadLocalBtn, async () => {
     const saved = await getLocalDrawingsForSymbol(chartState.symbol);
@@ -719,8 +915,25 @@ async function handleClearAiDrawings() {
       return;
     }
     const n = res.result?.removedDrawings || 0;
+    // X2：手動清除也刪除目前商品的本機存檔，否則切換商品再回來又會被自動還原
+    const sym = res.result?.symbol || chartState.symbol;
+    let saveRemoved = false;
+    if (sym) {
+      try {
+        const had = await getLocalDrawingsForSymbol(sym);
+        await deleteLocalDrawingsForSymbol(sym);
+        saveRemoved = Boolean(had?.specs?.length);
+      } catch (_) {
+        // 刪除存檔失敗不影響清除結果
+      }
+    }
     if (n > 0) {
-      showDrawToast(`✓ 已清除 ${n} 個 AI 繪圖（保留您原本在 TradingView 的所有繪圖）`, 'ok');
+      showDrawToast(
+        `✓ 已清除 ${n} 個 AI 繪圖${saveRemoved ? '，並同步刪除本機存檔（切換商品再回來不會還原）' : ''}（保留您原本在 TradingView 的所有繪圖）`,
+        'ok'
+      );
+    } else if (saveRemoved) {
+      showDrawToast('目前圖表上沒有暫存繪圖；已刪除本機存檔（切換商品再回來不會還原）。', 'ok');
     } else {
       showDrawToast('目前圖表上沒有本擴充功能畫出的暫存繪圖。', 'warn');
     }
@@ -1221,6 +1434,7 @@ function openSettingsModal(initialTab = 'api') {
   };
   el.prefConfirm.checked = prefs.confirmDestructive;
   el.prefVerifyPine.checked = prefs.autoVerifyPine;
+  el.prefPineLoop.checked = prefs.pineLoopBack !== false;
   el.tempSlider.value = String(draftApiConfig.temperature ?? 0.2);
   el.tempVal.textContent = Number(draftApiConfig.temperature ?? 0.2).toFixed(1);
   for (const k of Object.keys(cliStatusByVendor)) delete cliStatusByVendor[k];
@@ -1308,6 +1522,7 @@ async function handleSaveApi() {
   prefs = await savePreferences({
     confirmDestructive: el.prefConfirm.checked,
     autoVerifyPine: el.prefVerifyPine.checked,
+    pineLoopBack: el.prefPineLoop.checked,
     chatFontSize: draftPersonal ? draftPersonal.chatFontSize : prefs.chatFontSize,
     uiFontSize: draftPersonal ? draftPersonal.uiFontSize : prefs.uiFontSize,
     accentColor: draftPersonal ? draftPersonal.accentColor : prefs.accentColor,
@@ -1318,6 +1533,7 @@ async function handleSaveApi() {
   applyAccentColorToDom(prefs.accentColor);
   applyProfileToUi();
   updateHeaderApiStatus();
+  applyPineLoopPref();
   draftPersonal = null;
   el.settingsModal.hidden = true;
 }
@@ -1586,6 +1802,9 @@ function renderWelcomeAndMode() {
 
   el.captureBtn.hidden = isPine;
   el.transcriptBtn.hidden = !isPine;
+  // P5：Pine 模式一律顯示自動檢查迴圈開關；離開 Pine 模式就停止進行中的迴圈
+  if (el.pineLoopBar) el.pineLoopBar.hidden = !isPine;
+  if (!isPine && pineLoop) endPineLoop('mode-changed');
   if (!isPine && transcriptMode) {
     setTranscriptMode(false);
   }
@@ -1674,8 +1893,76 @@ async function attachImageFiles(files) {
   return true;
 }
 
+/** 單一文字檔讀取上限（位元組）；再大的檔案直接拒絕，避免整檔讀進記憶體 */
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+
+/** 讀取文字／JSON 檔、解碼後追加為檔案附件（不支援、二進位、超量都會用提示說明） */
+async function attachTextFiles(files) {
+  const list = Array.from(files || []);
+  if (list.length === 0) return false;
+  const made = [];
+  for (const file of list) {
+    const name = file?.name || '(未命名)';
+    if (!isTextAttachment(name, file?.type)) {
+      showDrawToast(`「${name}」不是支援的檔案類型，已略過`, 'warn');
+      continue;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      showDrawToast(`「${name}」超過 20 MB，已略過`, 'warn');
+      continue;
+    }
+    let bytes = null;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      showDrawToast(`「${name}」讀取失敗，已略過`, 'warn');
+      continue;
+    }
+    const dec = decodeTextFile(bytes);
+    if (!dec.ok) {
+      showDrawToast(`「${name}」看起來是二進位檔或不是 UTF-8 文字，無法附加`, 'warn');
+      continue;
+    }
+    if (!dec.text.trim()) {
+      showDrawToast(`「${name}」是空檔案，已略過`, 'warn');
+      continue;
+    }
+    const att = makeAttachment(name, dec.text);
+    if (att.truncated) {
+      showDrawToast(`「${name}」內容過長，只保留前 ${MAX_FILE_CHARS.toLocaleString()} 字`, 'warn');
+    }
+    made.push(att);
+  }
+  if (made.length === 0) return true;
+  const { accepted, skipped } = fitFilesToLimits(attachedFiles, made);
+  if (accepted.length) attachedFiles = [...attachedFiles, ...accepted];
+  if (skipped.length > 0) {
+    showDrawToast(
+      `最多 ${MAX_FILES_PER_MESSAGE} 個檔案、合計 ${MAX_TOTAL_FILE_CHARS.toLocaleString()} 字，已略過：${skipped.map((f) => f.name).join('、')}`,
+      'warn'
+    );
+  }
+  renderAttachmentBar();
+  return true;
+}
+
+/** 檔案選擇／拖放／貼上的共同入口：圖片走原本的附圖流程，其餘交給文字檔流程 */
+async function attachFiles(files) {
+  const all = Array.from(files || []).filter(Boolean);
+  if (all.length === 0) return false;
+  const imgs = all.filter((f) => f.type?.startsWith('image/'));
+  const others = all.filter((f) => !f.type?.startsWith('image/'));
+  if (imgs.length) await attachImageFiles(imgs);
+  if (others.length) await attachTextFiles(others);
+  return true;
+}
+
+function formatFileChars(n) {
+  return `${Number(n || 0).toLocaleString()} 字`;
+}
+
 function renderAttachmentBar() {
-  if (attachedImages.length === 0 && !attachedText) {
+  if (attachedImages.length === 0 && !attachedText && attachedFiles.length === 0) {
     el.attachmentBar.hidden = true;
     el.attachmentBar.innerHTML = '';
     updateSendButtonState();
@@ -1716,10 +2003,11 @@ function renderAttachmentBar() {
     clearBtn.type = 'button';
     clearBtn.className = 'cp-icon-btn';
     clearBtn.textContent = '✕';
-    clearBtn.title = '移除全部圖片';
-    clearBtn.setAttribute('aria-label', '移除全部圖片');
+    clearBtn.title = attachedFiles.length ? '移除全部圖片與檔案' : '移除全部圖片';
+    clearBtn.setAttribute('aria-label', clearBtn.title);
     clearBtn.addEventListener('click', () => {
       attachedImages = [];
+      attachedFiles = [];
       renderAttachmentBar();
     });
     el.attachmentBar.append(grid, info, clearBtn);
@@ -1736,6 +2024,51 @@ function renderAttachmentBar() {
       renderAttachmentBar();
     });
     el.attachmentBar.append(info, rmBtn);
+  }
+
+  if (attachedFiles.length > 0) {
+    const chips = document.createElement('div');
+    chips.className = 'cp-attach-files';
+    attachedFiles.forEach((f, i) => {
+      const chip = document.createElement('span');
+      chip.className = 'cp-attach-file';
+      chip.title = f.truncated
+        ? `${f.name}（${formatFileChars(f.chars)}，內容過長已截斷）`
+        : `${f.name}（${formatFileChars(f.chars)}）`;
+      const nm = document.createElement('span');
+      nm.className = 'cp-attach-file-name';
+      nm.textContent = `📄 ${f.name}`;
+      const sz = document.createElement('span');
+      sz.className = 'cp-attach-file-size';
+      sz.textContent = f.truncated ? `${formatFileChars(f.chars)}・已截斷` : formatFileChars(f.chars);
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'cp-attach-file-rm';
+      rm.textContent = '✕';
+      rm.title = `移除 ${f.name}`;
+      rm.setAttribute('aria-label', `移除檔案 ${f.name}`);
+      rm.addEventListener('click', () => {
+        attachedFiles = attachedFiles.filter((_, k) => k !== i);
+        renderAttachmentBar();
+      });
+      chip.append(nm, sz, rm);
+      chips.append(chip);
+    });
+    el.attachmentBar.append(chips);
+    if (attachedImages.length === 0) {
+      // 只有檔案時沒有圖片區的「全部移除」鈕，這裡補一顆
+      const clearAll = document.createElement('button');
+      clearAll.type = 'button';
+      clearAll.className = 'cp-icon-btn';
+      clearAll.textContent = '✕';
+      clearAll.title = '移除全部檔案';
+      clearAll.setAttribute('aria-label', '移除全部檔案');
+      clearAll.addEventListener('click', () => {
+        attachedFiles = [];
+        renderAttachmentBar();
+      });
+      el.attachmentBar.append(clearAll);
+    }
   }
   updateSendButtonState();
 }
@@ -1800,6 +2133,16 @@ function renderMessages() {
             ${
               m.pasted
                 ? `<div class="cp-pasted-badge"><span>${escapeHtml(m.pasted.label)}</span><span>${m.pasted.chars.toLocaleString()} 字</span></div>`
+                : ''
+            }
+            ${
+              Array.isArray(m.files) && m.files.length
+                ? `<div class="cp-file-badges">${m.files
+                    .map(
+                      (f) =>
+                        `<div class="cp-pasted-badge cp-file-badge"><span>📄 ${escapeHtml(f.name)}</span><span>${Number(f.chars || 0).toLocaleString()} 字${f.truncated ? ' · 已截斷' : ''}</span></div>`
+                    )
+                    .join('')}</div>`
                 : ''
             }
             ${m.text ? `<div class="cp-msg-user-bubble">${escapeHtml(m.text)}</div>` : ''}
@@ -1894,6 +2237,7 @@ function renderMessages() {
       const aiCopyHtml = !m.streaming && m.text && m.text.trim()
         ? `<div class="cp-msg-acts">
              <button type="button" class="cp-msg-act-btn" data-copy-msg="${m.id}" title="複製整則回覆" aria-label="複製整則回覆">${ICON_MSG_COPY}</button>
+             ${m.failed ? '' : `<button type="button" class="cp-msg-act-btn" data-export-analysis="${m.id}" title="匯出分析（截圖、Pine 程式碼、繪圖規格、AI 文字）" aria-label="匯出分析">${ICON_MSG_EXPORT}</button>`}
            </div>`
         : '';
 
@@ -1961,12 +2305,16 @@ function askUserDestructiveConfirm(label, params) {
 // ── 7. 發送對話與執行多輪 Agent ──────────────────────────────
 function updateSendButtonState() {
   const hasContent =
-    el.promptInput.value.trim().length > 0 || attachedImages.length > 0 || !!attachedText;
+    el.promptInput.value.trim().length > 0 ||
+    attachedImages.length > 0 ||
+    attachedFiles.length > 0 ||
+    !!attachedText;
   // 執行中送出鈕照常可用（訊息排入插入佇列）；停止改由獨立的停止鈕負責
   el.sendBtn.disabled = !hasContent;
   el.sendBtn.title = isGenerating ? '補充指令（會在下一個工具步驟插入，或於本輪結束後送出）(Enter)' : '送出訊息 (Enter)';
   el.sendBtn.setAttribute('aria-label', isGenerating ? '補充指令' : '送出');
-  if (el.stopBtn) el.stopBtn.hidden = !isGenerating;
+  // Pine 自動檢查迴圈的檢查階段（不在回合內）也顯示停止鍵
+  if (el.stopBtn) el.stopBtn.hidden = !(isGenerating || pineLoopBusy);
   if (el.pinnedBar) {
     for (const chip of el.pinnedBar.querySelectorAll('.cp-pinned-chip')) {
       chip.disabled = isGenerating;
@@ -2017,6 +2365,10 @@ function queueInjectFromComposer() {
   if (!isGenerating) return;
   if (attachedText) {
     showComposerAlert('執行中補充指令不支援貼上的長文內容，請等本輪結束後再送出。');
+    return;
+  }
+  if (attachedFiles.length > 0) {
+    showComposerAlert('執行中補充指令不支援附加檔案，請等本輪結束後再送出（檔案會保留在附件列）。');
     return;
   }
   const typed = el.promptInput.value.trim();
@@ -2118,11 +2470,21 @@ async function sendUserMessage(overrideText = null, options = {}) {
     showDrawToast(`已略過 ${rawImgs.length - imgs.length} 張不支援格式的圖片`, 'warn');
   }
   const pasted = overrideText !== null ? null : attachedText;
-  if (!typed && imgs.length === 0 && !pasted) return;
+  // 文字／JSON 檔案：一般送出取目前附件；重試／補送由 options.overrideFiles 帶入
+  const files = (
+    options?.overrideFiles ?? (overrideText !== null ? [] : attachedFiles)
+  ).slice(0, MAX_FILES_PER_MESSAGE);
+  if (!typed && imgs.length === 0 && !pasted && files.length === 0) return;
   if (totalImageBase64Bytes(imgs) > MAX_TOTAL_IMAGE_BYTES) {
     showDrawToast('圖片總大小超過 40 MB，請減少張數後再送出', 'warn');
     return;
   }
+
+  // P4：自動檢查迴圈送出的回合帶 pineLoopAuto；其他任何送出（使用者訊息、重新生成、範本）都會停止迴圈
+  const isAutoLoop = Boolean(options?.pineLoopAuto);
+  // 重新生成自動檢查回合：當一般回合重送（照樣停止進行中的迴圈），泡泡仍顯示短標籤，且不開新迴圈
+  const isAutoReplay = !isAutoLoop && Boolean(options?.autoLoopReplay);
+  if (!isAutoLoop && pineLoop) endPineLoop('user-message');
 
   await refreshChartContext();
 
@@ -2131,6 +2493,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
     el.promptInput.value = '';
     attachedImages = [];
     attachedText = null;
+    attachedFiles = [];
     renderAttachmentBar();
     autoResizePrompt();
   }
@@ -2148,6 +2511,10 @@ async function sendUserMessage(overrideText = null, options = {}) {
       pastedMeta = { label: '📋 已貼上長文內容', chars: pasted.length };
     }
   }
+  if (files.length > 0) {
+    // 檔案內容放在使用者訊息文字最前面（<attached_file> 區塊）；只附檔案沒打字時補一句預設指令
+    actualPromptForLlm = buildFilesPrompt(files, actualPromptForLlm || '請分析附加內容');
+  }
 
   const userMsg = {
     id: createId(),
@@ -2155,7 +2522,15 @@ async function sendUserMessage(overrideText = null, options = {}) {
     text: typed || (transcriptMode ? '請將此逐字稿轉換為 Pine Script v6' : '請分析附加內容'),
     images: imgs.length ? imgs : undefined,
     pasted: pastedMeta || undefined,
+    files: files.length ? files.map((f) => ({ ...f })) : undefined,
   };
+  // P4：自動檢查回合在對話中只顯示標籤（🔁 自動檢查 n/5…），完整提示另存 llmText（重新生成用）
+  if ((isAutoLoop || isAutoReplay) && options?.displayText) {
+    userMsg.text = String(options.displayText);
+    userMsg.llmText = actualPromptForLlm;
+    userMsg.autoLoop = true;
+  }
+  const loopStartText = typed || actualPromptForLlm;
 
   const aiMsg = {
     id: createId(),
@@ -2168,7 +2543,11 @@ async function sendUserMessage(overrideText = null, options = {}) {
     startedAt: Date.now(),
     showDetails: false,
     via: endpointViaText(endpoint),
+    // 匯出分析用：這則回覆對應的商品與時框（回合開始時的圖表狀態）
+    symbol: chartState.symbol || '',
+    interval: chartState.interval || '',
   };
+  const turnStartSymbol = chartState.symbol || '';
 
   uiMessages.push(userMsg, aiMsg);
   const userHistEntry = {
@@ -2179,6 +2558,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
   llmHistory.push(userHistEntry);
 
   isGenerating = true;
+  if (isAutoLoop && pineLoop) pineLoop.pendingAuto = false; // 自動回合確實開始了
   const startedAt = Date.now();
   activeAbortController = new AbortController();
   const injectedTexts = []; // 本輪在工具邊界插入的補充指令（回合結束後寫回 llmHistory）
@@ -2319,8 +2699,330 @@ async function sendUserMessage(overrideText = null, options = {}) {
     renderMessages();
     scrollToBottom(false);
     await persistCurrentSession();
-    if (turnOutcome === 'ok' && restItems.length) await sendQueuedFollowUp(restItems);
+    await autoSaveAiDrawingsAfterTurn(aiMsg.tools, turnStartSymbol, {
+      preCleared: Boolean(options?.drawingsPreCleared),
+    });
+    if (turnOutcome === 'ok' && restItems.length) {
+      // 使用者在回合中送了補充指令：交給使用者的訊息，自動檢查迴圈停止
+      if (pineLoop) endPineLoop('user-message');
+      await sendQueuedFollowUp(restItems);
+    } else {
+      // P4：Pine loop back（開始或繼續自動檢查迴圈；失敗只結束迴圈，不影響對話）
+      await continuePineLoopAfterTurn({
+        aiMsg,
+        turnOutcome,
+        auto: isAutoLoop,
+        autoReplay: isAutoReplay,
+        startText: loopStartText,
+        userInterrupted: isAutoLoop && injectedTexts.length > 0,
+      });
+    }
   }
+}
+
+// ── P4：Pine loop back 自動檢查迴圈（改完程式碼 → 存本機版本 → 查編譯錯誤 → 加到圖表 → 截圖 → AI 判斷，最多 5 輪）──
+// 判斷規則都在 src/lib/pine-loop.js；這裡只負責呼叫圖表、存版本與送出自動回合。
+// 任何失敗只結束迴圈並提示，不會中斷對話；不會按 Ctrl+S，也不會存到 TradingView 雲端。
+
+function applyPineLoopPref() {
+  const on = prefs.pineLoopBack !== false;
+  if (el.pineLoopCheck) el.pineLoopCheck.checked = on;
+  if (el.prefPineLoop) el.prefPineLoop.checked = on;
+  if (!on && pineLoop) endPineLoop('disabled');
+  renderPineLoopStatus();
+}
+
+async function setPineLoopPref(on) {
+  prefs = await savePreferences({ pineLoopBack: Boolean(on) });
+  applyPineLoopPref();
+}
+
+function renderPineLoopStatus() {
+  if (!el.pineLoopStatus) return;
+  let t = pineLoopLastResult;
+  if (pineLoop) {
+    t = pineLoopBusy
+      ? `⏳ 檢查中…（已 ${pineLoop.round}/${pineLoop.maxRounds} 輪）`
+      : `第 ${pineLoop.round}/${pineLoop.maxRounds} 輪進行中`;
+  }
+  el.pineLoopStatus.textContent = t;
+  el.pineLoopStatus.title = t;
+}
+
+function setPineLoopBusy(on) {
+  pineLoopBusy = Boolean(on);
+  updateSendButtonState();
+  renderPineLoopStatus();
+}
+
+/** 結束迴圈：取消等待中的步驟、顯示一行結果（提示 + 接在最後一則 AI 回覆後）、存最終版本 */
+function endPineLoop(reason, detail = '') {
+  const st = pineLoop;
+  pineLoop = null;
+  if (pineLoopAbort) {
+    try {
+      pineLoopAbort.abort();
+    } catch (_) {}
+    pineLoopAbort = null;
+  }
+  if (pineLoopBusy) setPineLoopBusy(false);
+  if (!st) return;
+  const text = loopResultText(reason, st.round, st.maxRounds, detail);
+  pineLoopLastResult = text;
+  renderPineLoopStatus();
+  showDrawToast(text, reason === 'passed' ? 'ok' : 'warn');
+  const last = uiMessages[uiMessages.length - 1];
+  if (last && last.role === 'ai' && !last.streaming) {
+    last.text = `${last.text || ''}\n\n${text}`;
+    renderMessages();
+    void persistCurrentSession();
+  }
+  void saveFinalPineVersion(st, reason);
+}
+
+/** 讀出編輯器完整程式碼（大腳本分頁讀取） */
+async function readFullPineCode() {
+  let res = await execOnChart('pine_read_script', {});
+  if (res.status !== 'ok') throw new Error(res.result?.error || '無法讀取 Pine 編輯器程式碼');
+  let r = res.result || {};
+  const parts = [String(r.code ?? '')];
+  for (let i = 0; i < 40 && r.truncated && r.next_start_line; i++) {
+    res = await execOnChart('pine_read_script', { start_line: r.next_start_line });
+    if (res.status !== 'ok') throw new Error(res.result?.error || '無法讀取 Pine 編輯器程式碼');
+    r = res.result || {};
+    parts.push(String(r.code ?? ''));
+  }
+  return parts.join('\n');
+}
+
+/** 最終結果也存一版：程式碼與本迴圈最後一版相同就只更新狀態（換商品／切模式／新訊息時不再讀編輯器） */
+async function saveFinalPineVersion(st, reason) {
+  try {
+    const readCode = !['user-message', 'mode-changed', 'symbol-changed'].includes(reason) && chartState.connected;
+    const code = readCode ? await readFullPineCode().catch(() => null) : null;
+    await finalizePineLoopVersions({
+      loopId: st.id,
+      status: reason,
+      code: code || undefined,
+      symbol: chartState.symbol || st.symbol,
+      round: st.round,
+      errors: [],
+    });
+  } catch (_) {
+    // 版本紀錄失敗不打擾使用者
+  }
+}
+
+/** sendUserMessage 結束時呼叫：使用者回合可能開始迴圈；自動回合決定下一步 */
+async function continuePineLoopAfterTurn({ aiMsg, turnOutcome, auto, autoReplay, startText, userInterrupted }) {
+  try {
+    const wroteCode = turnWroteCode(aiMsg?.tools);
+    if (!auto) {
+      if (
+        !shouldStartLoop({
+          enabled: prefs.pineLoopBack !== false,
+          mode: activeMode,
+          outcome: turnOutcome,
+          wroteCode,
+          autoReplay,
+        })
+      ) {
+        return;
+      }
+      pineLoop = createLoopState({ originalRequest: startText, symbol: chartState.symbol, maxRounds: PINE_LOOP_MAX_ROUNDS });
+      pineLoopLastResult = '';
+    }
+    const st = pineLoop;
+    if (!st) return;
+    const d = decideAfterTurn(st, {
+      outcome: turnOutcome,
+      enabled: prefs.pineLoopBack !== false,
+      mode: activeMode,
+      symbol: chartState.symbol,
+      wroteCode,
+      text: aiMsg?.text || '',
+      userInterrupted,
+    });
+    if (d.action === 'none') {
+      if (pineLoop === st) pineLoop = null;
+      return;
+    }
+    if (d.action === 'stop') {
+      endPineLoop(d.reason, d.detail || '');
+      return;
+    }
+    await runPineLoopCheck(st.id);
+  } catch (err) {
+    if (err?.name === 'AbortError') return; // 停止鍵已結束迴圈
+    endPineLoop('error', err?.message || String(err));
+  }
+}
+
+/** 檢查一輪：存版本 → 編譯錯誤 → （無錯）加到圖表、等待、截圖 → 送出自動回合 */
+async function runPineLoopCheck(loopId) {
+  const ac = new AbortController();
+  pineLoopAbort = ac;
+  setPineLoopBusy(true);
+  const alive = () => Boolean(pineLoop && pineLoop.id === loopId && !ac.signal.aborted);
+  try {
+    await refreshChartContext();
+    if (!alive()) return;
+    const ctxStop = checkLoopContext(pineLoop, {
+      enabled: prefs.pineLoopBack !== false,
+      mode: activeMode,
+      symbol: chartState.symbol,
+    });
+    if (ctxStop) return void endPineLoop(ctxStop);
+
+    // 1. 讀程式碼  2. 編譯錯誤
+    const code = await readFullPineCode();
+    if (!alive()) return;
+    const er = await execOnChart('pine_get_errors', {});
+    if (!alive()) return;
+    if (er.status !== 'ok') throw new Error(er.result?.error || '無法讀取編譯錯誤');
+    const errors = Array.isArray(er.result?.errors) ? er.result.errors : [];
+    const warnings = Array.isArray(er.result?.warnings) ? er.result.warnings : [];
+    const dec = decideAfterCheck(pineLoop, { errors });
+    pineLoop = { ...dec.state, versions: (dec.state.versions || 0) + 1 };
+    const st = pineLoop;
+
+    // 每一輪都存一個本機版本（不寫回 TradingView 雲端）
+    await addPineVersion(
+      makeVersionEntry({
+        code,
+        symbol: chartState.symbol || st.symbol,
+        round: st.round,
+        errors,
+        status: errors.length ? 'compile-error' : 'checking',
+        loopId: st.id,
+      })
+    ).catch(() => {});
+    if (!alive()) return;
+
+    if (dec.action === 'stop') return void endPineLoop(dec.reason, dec.detail || '');
+    if (dec.action === 'fix-errors') {
+      const round = st.round + 1;
+      const prompt = buildCompileFixPrompt({
+        originalRequest: st.originalRequest,
+        round,
+        maxRounds: st.maxRounds,
+        errors,
+        warnings,
+      });
+      return void (await sendPineLoopTurn('fix', prompt, null, ac));
+    }
+
+    // 3. 沒有編譯錯誤：加到圖表 → 等圖表繪製 → 截圖 + 指標數值
+    const add = await execOnChart('pine_add_to_chart', {});
+    if (!alive()) return;
+    const addInfo =
+      add.status === 'ok' && add.result && typeof add.result === 'object'
+        ? add.result
+        : { clicked: false, reason: add.result?.error || '無法執行加到圖表' };
+    await loopSleep(addInfo.clicked ? 2500 : 600, ac.signal);
+    if (!alive()) return;
+    const cap = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' }).catch(() => null);
+    if (!alive()) return;
+    const shot = cap?.ok && cap.dataUrl ? await compressImageDataUrl(cap.dataUrl).catch(() => null) : null;
+    const sv = await execOnChart('get_all_study_values', {});
+    if (!alive()) return;
+    // 最終確認（已達上限）：同一輪號、只判斷不修正
+    const final = Boolean(st.finalJudge);
+    const prompt = buildScreenshotJudgePrompt({
+      originalRequest: st.originalRequest,
+      round: final ? st.round : st.round + 1,
+      maxRounds: st.maxRounds,
+      addToChart: addInfo,
+      screenshotOk: Boolean(shot),
+      studyValues: sv.status === 'ok' ? summarizeStudyValues(sv.result) : '',
+      warnings,
+      final,
+    });
+    await sendPineLoopTurn(final ? 'final' : 'judge', prompt, shot ? [shot] : null, ac);
+  } finally {
+    if (pineLoopAbort === ac) pineLoopAbort = null;
+    if (pineLoopBusy && !pineLoopAbort) setPineLoopBusy(false);
+  }
+}
+
+/** 送出一個自動回合（走一般 sendUserMessage：停止、歷史、保存都照常） */
+async function sendPineLoopTurn(kind, prompt, images, ac) {
+  if (!pineLoop || ac.signal.aborted) return;
+  pineLoop = autoSendState(pineLoop, kind); // 'final' 不加輪數
+  const st = pineLoop;
+  st.pendingAuto = true;
+  if (pineLoopAbort === ac) pineLoopAbort = null;
+  setPineLoopBusy(false);
+  await sendUserMessage(prompt, {
+    overrideImages: Array.isArray(images) ? images : [],
+    pineLoopAuto: true,
+    displayText: buildAutoTurnLabel(kind, st.round, st.maxRounds),
+  });
+  // 回合沒有真的開始（例如 API 未設定、監控忙碌）→ 結束迴圈，避免卡住
+  if (pineLoop && pineLoop.id === st.id && pineLoop.pendingAuto) endPineLoop('error', '自動檢查訊息無法送出');
+}
+
+// ── P5：Pine 版本紀錄（還原到編輯器／下載 .pine）──────────────
+async function openPineVersions() {
+  el.pineVersionsModal.hidden = false;
+  await renderPineVersions();
+}
+
+async function renderPineVersions() {
+  const list = await getPineVersions().catch(() => []);
+  pineVersionsCache = list;
+  if (!list.length) {
+    el.pineVersionsList.innerHTML =
+      '<div class="cp-pref-sub">目前沒有版本紀錄。開啟「🔁 自動檢查迴圈」後，AI 每次修改 Pine 程式碼都會自動存一份。</div>';
+    return;
+  }
+  el.pineVersionsList.innerHTML = list
+    .slice()
+    .reverse()
+    .map((v) => {
+      const time = new Date(Number(v.createdAt) || 0).toLocaleString('zh-TW', { hour12: false });
+      const status = VERSION_STATUS_TEXT[v.status] || String(v.status || '');
+      const lines = String(v.code || '').split('\n').length;
+      const errN = Array.isArray(v.errors) ? v.errors.length : 0;
+      const id = escapeHtml(v.id);
+      return `<div class="cp-pine-ver-item">
+        <div class="cp-pine-ver-meta">
+          <span>${escapeHtml(time)} · ${escapeHtml(shortSymbol(v.symbol) || '—')} · 第 ${escapeHtml(v.round)} 輪</span>
+          <span class="cp-pine-ver-sub">${escapeHtml(status)} · ${lines} 行${errN ? ` · ${errN} 個編譯錯誤` : ''}</span>
+        </div>
+        <div class="cp-pine-ver-actions">
+          <button type="button" class="cp-link-btn" data-ver-restore="${id}">還原</button>
+          <button type="button" class="cp-link-btn" data-ver-download="${id}">下載 .pine</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+/** 還原：用既有的 pine_set_script 寫回編輯器（只改編輯器，不存到雲端） */
+async function restorePineVersion(id) {
+  const v = pineVersionsCache.find((x) => x && x.id === id);
+  if (!v) return;
+  if (isGenerating || pineLoopBusy) {
+    showDrawToast('AI 正在執行中，請先停止或等它完成再還原', 'warn');
+    return;
+  }
+  const when = new Date(Number(v.createdAt) || 0).toLocaleString('zh-TW', { hour12: false });
+  if (!confirm(`要把 Pine 編輯器的程式碼還原成 ${when}（第 ${v.round} 輪）的版本嗎？\n只會改編輯器內容，不會存到 TradingView 雲端。`)) {
+    return;
+  }
+  const res = await execOnChart('pine_set_script', { code: String(v.code || '') });
+  if (res.status === 'ok') {
+    showDrawToast('✓ 已還原到 Pine 編輯器（尚未加到圖表、也未存到雲端）', 'ok');
+  } else {
+    showDrawToast(`還原失敗：${res.result?.error || '無法寫入 Pine 編輯器'}`, 'warn');
+  }
+}
+
+function downloadPineVersion(id) {
+  const v = pineVersionsCache.find((x) => x && x.id === id);
+  if (!v) return;
+  downloadBlobFile(new Blob([String(v.code || '')], { type: 'text/plain;charset=utf-8' }), pineVersionFilename(v));
 }
 
 /** 回合結束後把沒插入的補充指令合併成一則訊息送出；無法送出時退回輸入框 */
@@ -2350,6 +3052,8 @@ function stopGeneration() {
   if (activeAbortController) {
     activeAbortController.abort();
   }
+  // P4：檢查階段（加到圖表／等待／截圖）按停止 → 立即結束迴圈；回合中按停止由回合結束時判定為 stopped
+  if (pineLoop && !isGenerating) endPineLoop('stopped');
 }
 
 async function regenerateFromUserMessage(msgId) {
@@ -2358,9 +3062,10 @@ async function regenerateFromUserMessage(msgId) {
   const idx = uiMessages.findIndex((m) => m.id === msgId && m.role === 'user');
   if (idx < 0) return;
   const target = uiMessages[idx];
-  const promptText = target.text || '';
+  const promptText = target.llmText || target.text || '';
   const promptImages = msgImages(target);
-  if (!promptText && promptImages.length === 0) return;
+  const promptFiles = Array.isArray(target.files) ? target.files : [];
+  if (!promptText && promptImages.length === 0 && promptFiles.length === 0) return;
 
   // 截斷該則提問與其後的回覆，並重建對齊的 llmHistory
   const priorMsgs = uiMessages.slice(0, idx);
@@ -2382,7 +3087,8 @@ async function regenerateFromUserMessage(msgId) {
       if (priorMsgs[k + 1]?.errCode === 'SAFEGUARD_FLAGGED') continue;
       llmHistory.push({
         role: 'user',
-        text: m.text || '',
+        // 自動檢查回合（P4）顯示的是標籤，送給模型的完整提示存在 llmText
+        text: m.llmText || buildFilesPrompt(m.files, m.text || ''),
         images: msgImages(m).length ? msgImages(m) : undefined,
       });
     } else if (m.role === 'ai' && !m.failed && m.text) {
@@ -2392,10 +3098,19 @@ async function regenerateFromUserMessage(msgId) {
       });
     }
   }
-  await sendUserMessage(promptText, promptImages.length ? { overrideImages: promptImages } : {});
+  const retryOpts = {};
+  if (promptImages.length) retryOpts.overrideImages = promptImages;
+  if (promptFiles.length) retryOpts.overrideFiles = promptFiles;
+  if (target.autoLoop) {
+    // 自動檢查回合（P4）：用完整提示重送一次一般回合，泡泡保留短標籤；不以隱藏提示當原始需求開新迴圈
+    retryOpts.autoLoopReplay = true;
+    retryOpts.displayText = target.text || '';
+  }
+  await sendUserMessage(promptText, retryOpts);
 }
 
 function startNewChat() {
+  if (pineLoop) endPineLoop('stopped');
   if (isGenerating) stopGeneration();
   sessionId = createId();
   sessionLastSymbol = '';
@@ -2403,6 +3118,7 @@ function startNewChat() {
   llmHistory = [];
   attachedImages = [];
   attachedText = null;
+  attachedFiles = [];
   editingTemplateId = null;
   activeTemplateCategory = 'pinned';
   templateSearchQuery = '';
@@ -2476,8 +3192,11 @@ async function executeTemplate(tpl) {
   const isCopilot = activeMode === 'copilot';
 
   // F3 前置動作 1：畫圖前先清除舊 AI 繪圖（只刪 AI 圖，不動使用者原圖）
+  // P8 D2：清除在回合工具清單之外，要告訴回合結束的自動保留「已先清除」→ 以圖上為準取代存檔
+  let drawingsPreCleared = false;
   if (isCopilot && tpl.clearAiBefore && chartState.connected) {
-    await execOnChart('clear_ai_drawings', {}).catch(() => {});
+    const clr = await execOnChart('clear_ai_drawings', {}).catch(() => null);
+    drawingsPreCleared = clr?.status === 'ok';
   }
 
   // F3 前置動作 2：執行前自動擷取圖表截圖
@@ -2494,19 +3213,13 @@ async function executeTemplate(tpl) {
     overrideImages = [shot];
   }
 
-  await sendUserMessage(tpl.body, overrideImages ? { overrideImages } : {});
+  const sendOpts = overrideImages ? { overrideImages } : {};
+  if (drawingsPreCleared) sendOpts.drawingsPreCleared = true;
+  await sendUserMessage(tpl.body, sendOpts);
 
-  // F3 後置動作 3：執行完畢後自動將 AI 繪圖存到本機
-  if (isCopilot && tpl.autoSaveLocal && chartState.connected) {
-    const res = await execOnChart('get_ai_drawings', {}).catch(() => null);
-    const specs = res?.status === 'ok' ? (res.result?.specs || []) : [];
-    if (specs.length > 0) {
-      const sym = res.result.symbol || chartState.symbol;
-      await saveLocalDrawingsForSymbol(sym, specs);
-      await refreshLocalSavedDrawingsBadge();
-      showDrawToast(`✓ 已自動將 ${specs.length} 個 AI 繪圖存到本機（${shortSymbol(sym)}）`, 'ok');
-    }
-  }
+  // F3 後置動作 3（autoSaveLocal）：sendUserMessage 的 finally 已呼叫 autoSaveAiDrawingsAfterTurn，
+  // 每個畫過圖的回合都會自動存本機（且與已存的合併），這裡不再重複存一次。
+  // （原本此處呼叫一個未定義的函式會丟 ReferenceError。）
 }
 
 // F4：對話進行中於輸入框上方顯示釘選範本快捷列
@@ -2890,6 +3603,7 @@ async function renderHistoryList() {
       <div class="cp-drawer-item-body">${s.mode === 'pine' ? 'Pine 工作室' : '圖表 Copilot'}${symMeta} · ${escapeHtml(dateStr)}</div>
     `;
     item.querySelector(`[data-load-ses="${s.id}"]`).addEventListener('click', async () => {
+      if (pineLoop) endPineLoop('stopped');
       if (isGenerating) stopGeneration();
       restorePendingInjects();
       // 市場監控紀錄由監控器獨佔寫入；開啟後繼續對話會另存成新對話，避免混進監控紀錄
@@ -3476,21 +4190,38 @@ function bindEvents() {
   el.transcriptBtn.addEventListener('click', () => setTranscriptMode(!transcriptMode));
   el.transcriptExit.addEventListener('click', () => setTranscriptMode(false));
 
+  // P5：Pine 自動檢查迴圈開關（與設定視窗同步、存在 prefs.pineLoopBack）與版本紀錄
+  el.pineLoopCheck?.addEventListener('change', () => void setPineLoopPref(el.pineLoopCheck.checked));
+  el.pineVersionsBtn?.addEventListener('click', () => void openPineVersions());
+  el.pineVersionsClose?.addEventListener('click', () => {
+    el.pineVersionsModal.hidden = true;
+  });
+  el.pineVersionsModal?.addEventListener('click', (e) => {
+    if (e.target === el.pineVersionsModal) el.pineVersionsModal.hidden = true;
+  });
+  el.pineVersionsList?.addEventListener('click', (e) => {
+    const r = e.target.closest('[data-ver-restore]');
+    if (r) return void restorePineVersion(r.getAttribute('data-ver-restore'));
+    const d = e.target.closest('[data-ver-download]');
+    if (d) downloadPineVersion(d.getAttribute('data-ver-download'));
+  });
+
   // 附加檔案、剪貼簿貼圖／長文與語音輸入
+  el.fileInput.accept = FILE_INPUT_ACCEPT;
   el.attachBtn.addEventListener('click', () => el.fileInput.click());
   el.fileInput.addEventListener('change', async () => {
     const files = Array.from(el.fileInput.files || []);
     el.fileInput.value = '';
     if (files.length === 0) return;
-    if (!(await attachImageFiles(files))) {
-      showComposerAlert('請選擇圖片檔案。');
+    if (!(await attachFiles(files))) {
+      showComposerAlert('請選擇圖片或文字檔案。');
     }
   });
 
   // 拖放圖片檔到輸入區：追加為附圖
   const dropZone = el.promptInput.closest('.cp-composer') || el.promptInput.parentElement;
-  const hasImageFile = (e) =>
-    Array.from(e.dataTransfer?.items || []).some((it) => it.kind === 'file' && it.type.startsWith('image/'));
+  // 拖放時只讀得到 MIME（.py／.pine 常為空字串），所以任何檔案都先接受，放下後再逐一判斷並提示
+  const hasImageFile = (e) => Array.from(e.dataTransfer?.items || []).some((it) => it.kind === 'file');
   if (dropZone) {
     dropZone.addEventListener('dragover', (e) => {
       if (!hasImageFile(e)) return;
@@ -3498,10 +4229,10 @@ function bindEvents() {
       e.dataTransfer.dropEffect = 'copy';
     });
     dropZone.addEventListener('drop', (e) => {
-      const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+      const files = Array.from(e.dataTransfer?.files || []);
       if (files.length === 0) return;
       e.preventDefault();
-      void attachImageFiles(files);
+      void attachFiles(files);
     });
   }
 
@@ -3519,13 +4250,13 @@ function bindEvents() {
 
   el.promptInput.addEventListener('paste', (e) => {
     const items = Array.from(e.clipboardData?.items || []);
-    const imgFiles = items
-      .filter((it) => it.type.startsWith('image/'))
+    const pastedFiles = items
+      .filter((it) => it.kind === 'file')
       .map((it) => it.getAsFile())
-      .filter(Boolean);
-    if (imgFiles.length > 0) {
+      .filter((f) => f && (f.type.startsWith('image/') || isTextAttachment(f.name, f.type)));
+    if (pastedFiles.length > 0) {
       e.preventDefault();
-      void attachImageFiles(imgFiles);
+      void attachFiles(pastedFiles);
       return;
     }
 
@@ -3549,7 +4280,8 @@ function bindEvents() {
   });
 
   el.stopBtn?.addEventListener('click', () => {
-    if (isGenerating) stopGeneration();
+    // P4：Pine 自動檢查迴圈的檢查階段（不在回合內）也可停止
+    if (isGenerating || pineLoop) stopGeneration();
   });
 
   // 訊息區委派點擊：存成範本、複製整則訊息、重新生成、複製程式碼、載入至編輯器、展開／收合執行細節
@@ -3614,6 +4346,14 @@ function bindEvents() {
       } catch {
         showDrawToast('無法存取剪貼簿，請手動選取複製。', 'err');
       }
+      return;
+    }
+
+    const exportBtn = e.target.closest('[data-export-analysis]');
+    if (exportBtn) {
+      const id = exportBtn.getAttribute('data-export-analysis');
+      const msg = uiMessages.find((m) => m.id === id);
+      if (msg) await exportAnalysisForMessage(msg, exportBtn);
       return;
     }
 
@@ -3938,6 +4678,7 @@ async function init() {
     if (ver) el.settingsVersion.textContent = `v${ver}`;
   }
   bindEvents();
+  applyPineLoopPref();
   updateSendButtonState();
   void runUpdateCheck(false); // 開啟側邊欄時自動檢查（24 小時內最多連網一次，失敗靜默）
 

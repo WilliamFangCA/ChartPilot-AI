@@ -52,14 +52,14 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1      # 加 -DryRun 可�
                                 +---- helper.mjs --mcp <-+
 ```
 
-每一輪對話（或測試）一個 helper 行程、一個暫存資料夾 `%TEMP%\chartpilot\<turnId>`（結束後刪除，啟動時清掉超過 24 小時的殘留）。
+每一輪對話（或測試）一個 helper 行程、一個暫存資料夾 `%TEMP%\chartpilot\<turnId>`（結束後刪除，啟動時清掉超過 48 小時的殘留）。
 CLI 只能使用 `chartpilot` 這個 MCP 伺服器提供的工具；它嘗試使用內建工具（Bash、檔案、網頁搜尋）時，
 整輪會被中止（`BUILTIN_TOOL_BLOCKED`）。傳給 CLI 的環境變數會移除
 `ANTHROPIC_*`／`OPENAI_*`／`CODEX_*` 的 `API_KEY`、`AUTH_TOKEN`、`BASE_URL`，確保使用訂閱登入。
 
 圖片：每輪最多 20 張（總計 base64 不超過 48 MiB）。claude 以 `--input-format stream-json` 從 stdin 傳入（一行 user 訊息：文字區塊加每張圖一個 image 區塊）；codex 每張圖一個 `-i`；agy 不支援，會丟棄並回報 `imageDropped`。
 
-限制：每輪最多 150 次工具呼叫、45 分鐘、單次工具 5 分鐘；按停止或關閉面板會終止整個 CLI 行程樹。
+限制：每輪最多 3000 次工具呼叫、24 小時、單次工具 5 分鐘；按停止或關閉面板會終止整個 CLI 行程樹。
 
 ### 自我學習資料夾
 

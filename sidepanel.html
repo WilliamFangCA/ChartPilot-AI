@@ -273,10 +273,20 @@
       <!-- F4：對話中釘選範本快捷列（僅於對話進行中且有釘選項目時顯示） -->
       <div id="cp-pinned-bar" class="cp-pinned-bar" hidden aria-label="已釘選快捷範本"></div>
 
-      <div class="cp-input-row">
-        <input type="file" id="cp-file-input" accept="image/*" multiple hidden />
+      <!-- Pine 模式：loop back 自動檢查迴圈開關（改完程式碼 → 存版本 → 查編譯錯誤 → 加到圖表 → 截圖 → AI 判斷，最多 5 輪） -->
+      <div id="cp-pine-loop-bar" class="cp-pine-loop-bar" hidden>
+        <label class="cp-pine-loop-toggle" title="AI 修改 Pine 程式碼後，自動存本機版本、檢查編譯錯誤、加到圖表並截圖讓 AI 確認，最多 5 輪">
+          <input type="checkbox" id="cp-pine-loop-check" class="cp-checkbox" checked />
+          <span>🔁 自動檢查迴圈 (最多 5 輪)</span>
+        </label>
+        <span id="cp-pine-loop-status" class="cp-pine-loop-status"></span>
+        <button type="button" id="cp-pine-versions-btn" class="cp-link-btn" title="查看、還原或下載每一輪自動儲存的 Pine 程式碼（只存在本機）">版本紀錄</button>
+      </div>
 
-        <button type="button" id="cp-attach-btn" class="cp-composer-icon" title="上傳、貼上或拖放圖表圖片（最多 20 張）" aria-label="附加圖片">
+      <div class="cp-input-row">
+        <input type="file" id="cp-file-input" accept="image/*,.json,.txt,.csv,.tsv,.md,.pine,.js,.mjs,.ts,.py,.log,.xml,.yaml,.yml,.ini,.sql,.html,.css" multiple hidden />
+
+        <button type="button" id="cp-attach-btn" class="cp-composer-icon" title="上傳、貼上或拖放圖表圖片（最多 20 張）或文字／JSON 檔案（最多 10 個）" aria-label="附加圖片或檔案">
           <svg viewBox="0 0 24 24" fill="none" width="16" height="16">
             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
@@ -316,6 +326,22 @@
         輔助研究工具，非投資建議。所有金鑰與對話僅儲存在您的瀏覽器本機。
       </div>
     </footer>
+
+    <!-- ==================== Pine loop back：本機版本紀錄 ==================== -->
+    <div id="cp-pine-versions-modal" class="cp-modal-backdrop" hidden>
+      <div class="cp-modal cp-pine-versions-modal" role="dialog" aria-modal="true" aria-labelledby="cp-pine-versions-title">
+        <div class="cp-modal-header">
+          <h2 id="cp-pine-versions-title">Pine 版本紀錄（本機）</h2>
+          <div class="cp-modal-header-right">
+            <button type="button" id="cp-pine-versions-close" class="cp-icon-btn" aria-label="關閉版本紀錄">✕</button>
+          </div>
+        </div>
+        <div class="cp-modal-body">
+          <p class="cp-pref-sub">自動檢查迴圈每一輪都會在這裡存一份程式碼（最多 50 筆），只存在本機，不會存到 TradingView 雲端。</p>
+          <div id="cp-pine-versions-list" class="cp-pine-versions-list"></div>
+        </div>
+      </div>
+    </div>
 
     <!-- ==================== 彈窗 1：API 連線與外觀個人化設定視窗 ==================== -->
     <div id="cp-settings-modal" class="cp-modal-backdrop" hidden>
@@ -525,6 +551,14 @@
                   <span class="cp-pref-sub">產出 Pine Script v6 後自動驗證語法，若有錯誤自動請 AI 修正後再輸出。</span>
                 </div>
                 <input type="checkbox" id="cp-pref-verify-pine" class="cp-checkbox" checked />
+              </div>
+
+              <div class="cp-pref-row">
+                <div class="cp-pref-text">
+                  <span class="cp-pref-title">🔁 Pine 自動檢查迴圈 (最多 5 輪)</span>
+                  <span class="cp-pref-sub">AI 修改編輯器程式碼後，自動存本機版本、檢查編譯錯誤、加到圖表並截圖讓 AI 確認，直到通過或達 5 輪。（與 Pine 輸入框上方的勾選框同步）</span>
+                </div>
+                <input type="checkbox" id="cp-pref-pine-loop" class="cp-checkbox" checked />
               </div>
 
               <div class="cp-pref-row">

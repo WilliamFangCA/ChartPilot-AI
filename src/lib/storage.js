@@ -3,6 +3,8 @@
  * 完全保存在使用者瀏覽器本地，不經過任何第三方伺服器。
  */
 
+import { PINE_VERSIONS_KEY, PINE_VERSIONS_CAP, addVersion, finalizeVersions } from './pine-loop.js';
+
 export const STORAGE_KEYS = {
   API_CONFIG: 'cp_api_config',
   THEME: 'cp_theme',
@@ -14,6 +16,7 @@ export const STORAGE_KEYS = {
   TEMPLATES_PINE: 'cp_templates_pine',
   TEMPLATES_PINE_VER: 'cp_templates_pine_ver',
   LOCAL_DRAWINGS: 'cp_local_drawings',
+  PINE_VERSIONS: PINE_VERSIONS_KEY,
 };
 
 /**
@@ -676,6 +679,7 @@ export async function getPreferences() {
   return {
     confirmDestructive: saved.confirmDestructive !== false,
     autoVerifyPine: saved.autoVerifyPine !== false,
+    pineLoopBack: saved.pineLoopBack !== false,
     defaultMode: saved.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize,
     uiFontSize,
@@ -693,6 +697,7 @@ export async function savePreferences(patch) {
   const next = {
     confirmDestructive: merged.confirmDestructive !== false,
     autoVerifyPine: merged.autoVerifyPine !== false,
+    pineLoopBack: merged.pineLoopBack !== false,
     defaultMode: merged.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize: clampInt(merged.chatFontSize, 11, 22, 13),
     uiFontSize: clampInt(merged.uiFontSize, 10, 18, 12),
@@ -875,3 +880,23 @@ export async function deleteLocalDrawingsForSymbol(symbol) {
   await chrome.storage.local.set({ [STORAGE_KEYS.LOCAL_DRAWINGS]: map });
 }
 
+// ── Pine loop back：本機版本紀錄（cp_pine_versions，最多 50 筆，最舊的先丟；只存在本機，不寫回 TradingView 雲端）──
+
+export async function getPineVersions() {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.PINE_VERSIONS);
+  const list = data?.[STORAGE_KEYS.PINE_VERSIONS];
+  return Array.isArray(list) ? list.filter((v) => v && typeof v === 'object') : [];
+}
+
+export async function addPineVersion(entry) {
+  const next = addVersion(await getPineVersions(), entry, PINE_VERSIONS_CAP);
+  await chrome.storage.local.set({ [STORAGE_KEYS.PINE_VERSIONS]: next });
+  return next;
+}
+
+/** 迴圈結束時的最終版本（見 pine-loop.js finalizeVersions） */
+export async function finalizePineLoopVersions(opts) {
+  const next = finalizeVersions(await getPineVersions(), { ...opts, cap: PINE_VERSIONS_CAP });
+  await chrome.storage.local.set({ [STORAGE_KEYS.PINE_VERSIONS]: next });
+  return next;
+}

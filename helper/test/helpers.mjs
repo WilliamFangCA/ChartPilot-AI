@@ -44,7 +44,7 @@ export function startMsg(vendor, over = {}) {
     prompt: 'hello',
     images: [],
     tools: TOOLS,
-    limits: { maxToolCalls: 150, turnTimeoutMs: 2_700_000, toolTimeoutMs: 300_000 },
+    limits: { maxToolCalls: 3000, turnTimeoutMs: 86_400_000, toolTimeoutMs: 300_000 },
     ...over,
   };
 }

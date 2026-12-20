@@ -11,7 +11,7 @@ import { msgImages, MAX_IMAGES_PER_MESSAGE } from './msg-images.js';
 import { frameInjected } from './inject-queue.js';
 
 export const NATIVE_HOST = 'com.chartpilot.helper';
-export const CLI_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 2700000, toolTimeoutMs: 300000 };
+export const CLI_LIMITS = { maxToolCalls: 3000, turnTimeoutMs: 86400000, toolTimeoutMs: 300000 }; // 24 h: long max-effort Pine rewrites
 export const MAX_PROMPT_CHARS = 300000;
 export const MAX_TOOL_RESULT_CHARS = 16 * 1024 * 1024;
 export const CANCEL_GRACE_MS = 3000;

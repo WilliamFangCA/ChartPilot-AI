@@ -102,7 +102,7 @@ export function buildPineSystemPrompt(context = {}) {
 7. **輸出格式**：
    - 完整程式碼請包在單一 \`\`\`pine 程式碼區塊內。
    - 若使用者要求修改或檢查編輯器裡現有的腳本，請先呼叫 \`pine_read_script\` 與 \`pine_get_errors\` 讀取現有內容，再針對需求精準修改。
-   - 長腳本的 \`pine_read_script\` 會分段回傳（\`truncated: true\`）：請依 \`next_start_line\` 帶 \`start_line\` 繼續呼叫，直到 \`truncated\` 為 false（或已讀到要修改的段落與相關宣告），讀完再修改；不可只憑第一段就猜測其餘內容。\`code\` 是原文（行首沒有行號），\`pine_edit_script\` 的 \`old_text\` 請直接複製原文。`;
+   - **整段讀取腳本**：呼叫 \`pine_read_script\` 時不要帶 \`start_line\`／\`end_line\`，讓它一次回傳整份腳本；不要自行切成小段（例如每次 40 行）逐段讀取，那會浪費大量工具呼叫與時間。只有回傳 \`truncated: true\` 時，才依 \`next_start_line\` 帶 \`start_line\`（不帶 \`end_line\`）繼續呼叫，直到 \`truncated\` 為 false，讀完整份腳本再修改；不可只憑第一段就猜測其餘內容。\`code\` 是原文（行首沒有行號），\`pine_edit_script\` 的 \`old_text\` 請直接複製原文。`;
 }
 
 export function buildInlineEditPrompt(currentCode, instruction) {
@@ -121,6 +121,18 @@ ${currentCode}
 ${instruction}`;
 }
 
+const SIZE_LIMIT_HINT = `
+
+【特別注意：腳本超過 TradingView 編譯大小上限】
+上方錯誤（too many tokens / CE10117）表示這份腳本編譯後的 token 數超過 TradingView 上限。這無法靠修改單一行解決，你必須把整份腳本「縮小」，同時保留所有現有功能與外觀、輸入參數、訊號與警報邏輯。請這樣做：
+1. 把重複出現的邏輯合併成函式（function），以參數取代複製貼上的程式碼區塊。
+2. 以陣列（array）加迴圈（for）取代大量複製貼上、僅差一個數字或名稱的區塊。
+3. 減少重複的 request.security() 呼叫：相同標的與週期只請求一次，一次回傳 tuple 或自訂型別，其餘重複使用。
+4. 移除未使用的變數、輸入、函式與不必要的 plot()／plotshape() 繪圖。
+5. 簡化每處都呼叫的雙語文字輔助函式（例如到處都有 f_t(zh, en)）：改為更少、更短的字串，或集中在少數幾處。
+6. 縮短過長的重複字串與註解，合併條件相同的 if／plot。
+輸出時仍須是完整、可直接編譯的腳本，且總長度必須明顯小於原腳本。`;
+
 export function buildErrorFixPrompt(currentCode, errors, scope = 'all') {
   const numbered = currentCode
     .split('\n')
@@ -129,6 +141,8 @@ export function buildErrorFixPrompt(currentCode, errors, scope = 'all') {
   const errText = errors
     .map((e) => `- 第 ${e.line || e.startLineNumber || '?'} 行：${e.message}`)
     .join('\n');
+  const tooLarge = errors.some((e) => /too many tokens|CE10117/i.test(String(e?.message || '')));
+  const sizeHint = tooLarge ? SIZE_LIMIT_HINT : '';
 
   return `${scope === 'all' ? '請修復此 Pine Script 中的所有編譯錯誤' : '請僅針對下方列出的這一個編譯錯誤進行最小幅度修復'}，並回傳完整的修正後腳本。
 要求：
@@ -137,7 +151,7 @@ export function buildErrorFixPrompt(currentCode, errors, scope = 'all') {
 3. **只回傳完整修正後的 Pine Script 程式碼**（直接以 \`//@version=\` 開頭，可包在 \`\`\`pine 區塊中，勿附帶多餘解釋）。
 
 【TradingView 編譯器回報錯誤】
-${errText}
+${errText}${sizeHint}
 
 【帶行號的原始腳本】
 ${numbered}`;

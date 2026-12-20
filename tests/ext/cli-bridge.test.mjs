@@ -73,7 +73,7 @@ test('B4 start message per P2; callbacks in message order; toolResult echoes cal
   assert.equal(start.prompt, '分析');
   assert.deepEqual(start.images, []);
   assert.deepEqual(start.tools, TOOLS.map(({ name, description, parameters }) => ({ name, description, parameters })));
-  assert.deepEqual(start.limits, { maxToolCalls: 150, turnTimeoutMs: 2700000, toolTimeoutMs: 300000 });
+  assert.deepEqual(start.limits, { maxToolCalls: 3000, turnTimeoutMs: 86400000, toolTimeoutMs: 300000 });
 
   assert.deepEqual(ev, [
     ['phase', '啟動本機 CLI'],

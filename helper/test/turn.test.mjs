@@ -184,6 +184,7 @@ for (const vendor of ['claude', 'codex']) {
 test('A6 call 151 -> isError (not forwarded), done max_tool_calls', async () => {
   const calls = [];
   const { h, terminal } = await scenario('claude', 'tools', {
+    over: { limits: { maxToolCalls: 150, turnTimeoutMs: 60000, toolTimeoutMs: 300000 } }, // explicit cap: the default is now 3000
     hopts: { calls: 151, onToolCall: (m) => (calls.push(m), { isError: false, result: 'ok' }) },
   });
   assert.equal(terminal.type, 'done', JSON.stringify(terminal));

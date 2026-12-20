@@ -484,6 +484,28 @@ body {
   color: var(--cp-text-secondary);
 }
 
+.cp-file-badges {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cp-file-badge {
+  gap: 8px;
+}
+
+.cp-file-badge > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-file-badge > span:last-child {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 /* 串流狀態列與執行細節折疊面板 */
 .cp-live-status {
   display: inline-flex;
@@ -1038,6 +1060,7 @@ body {
 
 .cp-attachment-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 9px;
@@ -1094,6 +1117,67 @@ body {
 
 .cp-attach-count {
   flex: 0 0 auto;
+}
+
+/* 文字／JSON 檔案晶片（附件列與訊息泡泡共用 badge 樣式） */
+.cp-attach-files {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.cp-attach-grid ~ .cp-attach-files,
+.cp-attach-info ~ .cp-attach-files {
+  flex-basis: 100%;
+}
+
+.cp-attach-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 4px 3px 8px;
+  border-radius: 6px;
+  background: var(--cp-surface-2);
+  border: 1px solid var(--cp-border);
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-text-secondary);
+}
+
+.cp-attach-file-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cp-text);
+}
+
+.cp-attach-file-size {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.cp-attach-file-rm {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface);
+  color: var(--cp-text-secondary);
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.cp-attach-file-rm:hover {
+  color: var(--cp-bear);
 }
 
 .cp-attach-info {
@@ -2792,4 +2876,74 @@ html[data-minimal="true"] .cp-send-btn svg {
 .cp-live-elapsed {
   color: var(--cp-text-muted, #8a8f98);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Pine loop back：自動檢查迴圈開關列與版本紀錄 ───────────── */
+.cp-pine-loop-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 6px;
+  font-size: var(--cp-ui-font-size, 12px);
+}
+
+.cp-pine-loop-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cp-pine-loop-toggle .cp-checkbox {
+  width: 15px;
+  height: 15px;
+}
+
+.cp-pine-loop-status {
+  flex: 1;
+  min-width: 0;
+  opacity: 0.75;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-pine-versions-modal {
+  max-width: 560px;
+}
+
+.cp-pine-versions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cp-pine-ver-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--cp-border);
+  border-radius: 8px;
+}
+
+.cp-pine-ver-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cp-pine-ver-sub {
+  opacity: 0.7;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+}
+
+.cp-pine-ver-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }

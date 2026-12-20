@@ -532,15 +532,16 @@ export const PINE_TOOLS = [
   {
     name: 'pine_read_script',
     description:
-      '讀取使用者目前在 TradingView Pine 編輯器中打開的程式碼與行數。短腳本一次回傳全部；長腳本會分段回傳' +
-      '（truncated: true，並附 total_lines、returned {start,end}、next_start_line），' +
-      '此時請以 start_line=next_start_line 繼續呼叫，直到 truncated 為 false，讀完需要的部分後再修改。' +
+      '讀取使用者目前在 TradingView Pine 編輯器中打開的程式碼與行數。' +
+      '請整段讀取：第一次呼叫不要帶任何參數（不要帶 start_line／end_line），工具會一次回傳整份腳本（或大小上限內的最大一段）。' +
+      '不要自行切成小段（例如每次 40 行）逐段讀取。只有回傳 truncated: true 時（附 total_lines、returned {start,end}、next_start_line），' +
+      '才以 start_line=next_start_line 且不帶 end_line 繼續呼叫，直到 truncated 為 false，讀完整份腳本後再修改。' +
       'code 為原文、行首沒有行號，可直接複製到 pine_edit_script 的 old_text。',
     parameters: {
       type: 'object',
       properties: {
-        start_line: { type: 'integer', description: '起始行號（1 起算，含此行）。省略則從第 1 行開始。' },
-        end_line: { type: 'integer', description: '結束行號（含此行）。省略則讀到結尾；單次回傳仍受大小上限限制。' },
+        start_line: { type: 'integer', description: '起始行號（1 起算，含此行）。第一次讀取請省略（從第 1 行開始）；只在 truncated 為 true 時填入 next_start_line。' },
+        end_line: { type: 'integer', description: '結束行號（含此行）。通常請省略（讀到結尾，一次取得最多內容）；不要用它把腳本切成小段讀取。' },
       },
     },
   },

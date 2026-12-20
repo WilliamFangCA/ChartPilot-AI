@@ -354,8 +354,8 @@
     if (pg.truncated) {
       out.note =
         `腳本共 ${pg.total_lines} 行，本次只回傳第 ${pg.returned.start}-${pg.returned.end} 行。` +
-        `請再呼叫 pine_read_script 並帶 start_line=${pg.next_start_line} 讀取後續內容，` +
-        '直到 truncated 為 false，讀完所有需要的部分後再修改。code 欄位為原文（行首沒有行號）。';
+        `請再呼叫 pine_read_script 並只帶 start_line=${pg.next_start_line}（不要帶 end_line）讀取後續內容，` +
+        '直到 truncated 為 false，讀完整份腳本後再修改。code 欄位為原文（行首沒有行號）。';
     }
     return out;
   }
@@ -755,6 +755,78 @@
         .filter((m) => m.severity >= 4 && m.severity < 8)
         .map((m) => ({ line: m.startLineNumber, message: m.message })),
     };
+  }
+
+  // ── P3：Pine 編輯器的「加到圖表／更新圖表」按鈕（loop back 用；只點這顆按鈕，不按 Ctrl+S、不存到雲端）──
+  // 不在 AI 工具清單內，只由側邊欄的自動檢查迴圈呼叫。
+  const RE_ADD_TO_CHART =
+    /(add to chart|update on chart|加到圖表|加入圖表|添加到圖表|添加至圖表|新增到圖表|新增至圖表|在圖表上更新|更新圖表|加到图表|加入图表|添加到图表|添加至图表|在图表上更新|更新图表)/i;
+  const RE_NOT_ADD = /(remove|移除|刪除|删除|save|儲存|保存|存檔|存档|publish|發佈|发布)/i;
+  const ADD_TO_CHART_SELECTORS = [
+    '[data-qa-id="add-script-to-chart"]',
+    '[data-name="add-script-to-chart"]',
+    '[data-qa-id*="add-to-chart" i]',
+    '[data-name*="add-to-chart" i]',
+    '[data-qa-id*="update-on-chart" i]',
+    '[data-name*="update-on-chart" i]',
+  ];
+
+  function addToChartLabel(el) {
+    const cands = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-tooltip'), itemText(el)];
+    for (const c of cands) {
+      const t = String(c || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 40 && RE_ADD_TO_CHART.test(t) && !RE_NOT_ADD.test(t)) return t;
+    }
+    return '';
+  }
+
+  /** 搜尋範圍：Pine 編輯器容器（沿用 PINE_CONTAINER_SELECTORS）＋ Monaco 編輯器往上 10 層祖先（工具列就在附近） */
+  function addToChartScopes() {
+    const scopes = Array.from(document.querySelectorAll(PINE_CONTAINER_SELECTORS));
+    const mon = document.querySelector(
+      '[data-name="pine-dialog"] .monaco-editor, [data-qa-id="pine-editor-dialog"] .monaco-editor, #pine-editor-bottom .monaco-editor, .monaco-editor'
+    );
+    let p = mon ? mon.parentElement : null;
+    for (let i = 0; p && i < 10; i++, p = p.parentElement) {
+      if (p === document.body || p === document.documentElement) break;
+      scopes.push(p);
+    }
+    return scopes;
+  }
+
+  function findAddToChartButton() {
+    const usable = (el) => el && el.offsetParent !== null && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+    const scopes = addToChartScopes();
+    // 1) 明確的 data-qa-id / data-name（整頁都找：屬性本身已經夠明確）
+    for (const sel of ADD_TO_CHART_SELECTORS) {
+      for (const el of document.querySelectorAll(sel)) {
+        const btn = el.closest('button, [role="button"]') || el;
+        if (usable(btn)) return { btn, label: addToChartLabel(btn) || itemText(btn) || sel, via: 'selector' };
+      }
+    }
+    // 2) aria-label / title / 按鈕文字（英文、繁中、簡中），只在 Pine 編輯器範圍內找
+    for (const scope of scopes) {
+      for (const el of scope.querySelectorAll('button, [role="button"]')) {
+        if (!usable(el)) continue;
+        const label = addToChartLabel(el);
+        if (label) return { btn: el, label, via: 'label' };
+      }
+    }
+    return null;
+  }
+
+  async function pineAddToChart() {
+    const openRes = await ensurePineOpen(6000);
+    if (!openRes.opened) return { clicked: false, reason: 'Pine 編輯器未開啟' };
+    const found = findAddToChartButton();
+    if (!found) return { clicked: false, reason: '找不到「加到圖表／更新圖表」按鈕' };
+    try {
+      found.btn.click();
+    } catch (e) {
+      return { clicked: false, reason: `點擊失敗：${e?.message || e}` };
+    }
+    await sleep(300);
+    return { clicked: true, label: found.label, via: found.via };
   }
 
   async function pineRestoreBackup() {
@@ -1186,6 +1258,37 @@
       symbol: currentSymbolKey(),
       spec: resolution ? { ...spec, resolution } : spec,
     });
+  }
+
+  /**
+   * D1：剔除「幽靈」追蹤項目。切換商品後 TradingView 會丟掉 disableSave 的暫存圖形，但 trackedAiDrawings 仍留著舊 entityId，
+   * 會讓 get_ai_drawings 的 count 虛增（擋住自動載入）、也會把已不在圖上的規格存進本機。
+   * 只檢查「屬於目前商品」的項目（其他商品的項目此刻無法在這張圖上驗證，原樣保留）；
+   * 圖表尚未就緒（取不到商品代號或沒有 getShapeById）時不動任何項目，避免誤刪。
+   * 每筆項目只保留仍存在於圖上的 entityId；全數不在了就整筆移除。
+   * @returns {number} 被移除的整筆項目數
+   */
+  function pruneGhostAiDrawings() {
+    let chart = null;
+    try { chart = getActiveChart(); } catch (_) { chart = null; }
+    if (!chart || typeof chart.getShapeById !== 'function') return 0;
+    const curSym = currentSymbolKey();
+    if (!curSym) return 0;
+    let dropped = 0;
+    for (let i = trackedAiDrawings.length - 1; i >= 0; i--) {
+      const entry = trackedAiDrawings[i];
+      if (!sameTicker(entry.symbol, curSym)) continue;
+      const alive = entry.entityIds.filter((id) => {
+        try { return !!chart.getShapeById(id); } catch (_) { return false; }
+      });
+      if (alive.length === 0) {
+        trackedAiDrawings.splice(i, 1);
+        dropped++;
+      } else if (alive.length !== entry.entityIds.length) {
+        entry.entityIds = alive;
+      }
+    }
+    return dropped;
   }
 
   // ── 3a. 錨點時間細化 ─────────────────────────────────────────────────────────
@@ -2254,6 +2357,7 @@
    */
   function getAiDrawings() {
     const curSym = currentSymbolKey();
+    pruneGhostAiDrawings();
     const matched = trackedAiDrawings.filter((d) => sameTicker(d.symbol, curSym));
     return {
       symbol: curSym,
@@ -2461,6 +2565,7 @@
     const chart = getActiveChart();
     if (!chart) throw new Error('找不到作用中的圖表。');
     const curSym = currentSymbolKey();
+    pruneGhostAiDrawings();
     const matched = trackedAiDrawings.filter((d) => sameTicker(d.symbol, curSym));
     if (matched.length === 0) {
       return {
@@ -2745,6 +2850,7 @@
     pine_get_errors: () => pineGetErrors(),
     pine_check: (p) => pineCheck(p),
     pine_restore_backup: () => pineRestoreBackup(),
+    pine_add_to_chart: () => pineAddToChart(),
   };
 
   window.addEventListener('message', async (event) => {

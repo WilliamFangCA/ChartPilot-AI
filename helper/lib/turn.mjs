@@ -24,7 +24,7 @@ import {
   parseVersion,
 } from './vendors.mjs';
 
-export const DEFAULT_LIMITS = { maxToolCalls: 150, turnTimeoutMs: 2_700_000, toolTimeoutMs: 300_000 };
+export const DEFAULT_LIMITS = { maxToolCalls: 3000, turnTimeoutMs: 86_400_000, toolTimeoutMs: 300_000 }; // 24 h, matches CLI_LIMITS
 const MAX_ARGS_BYTES = 900_000;
 const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const TOOL_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -109,7 +109,7 @@ export function killTree(child) {
 }
 
 // Remove turn dirs older than maxAgeMs under <tmp>\chartpilot (startup sweep).
-export function sweepOld(base, maxAgeMs = 24 * 3600 * 1000) {
+export function sweepOld(base, maxAgeMs = 48 * 3600 * 1000) { // > turnTimeoutMs (24 h), so a running turn dir is never swept
   let names = [];
   try {
     names = fs.readdirSync(base);
