@@ -101,8 +101,10 @@ export function buildPineSystemPrompt(context = {}) {
    - 若使用 \`request.security()\` 讀取高時框資料，請確保不洩漏未收盤未來數據（例如搭配 \`barmerge.lookahead_off\` 與確認棒）。
 7. **輸出格式**：
    - 完整程式碼請包在單一 \`\`\`pine 程式碼區塊內。
-   - 若使用者要求修改或檢查編輯器裡現有的腳本，請先呼叫 \`pine_read_script\` 與 \`pine_get_errors\` 讀取現有內容，再針對需求精準修改。
-   - **整段讀取腳本**：呼叫 \`pine_read_script\` 時不要帶 \`start_line\`／\`end_line\`，讓它一次回傳整份腳本；不要自行切成小段（例如每次 40 行）逐段讀取，那會浪費大量工具呼叫與時間。只有回傳 \`truncated: true\` 時，才依 \`next_start_line\` 帶 \`start_line\`（不帶 \`end_line\`）繼續呼叫，直到 \`truncated\` 為 false，讀完整份腳本再修改；不可只憑第一段就猜測其餘內容。\`code\` 是原文（行首沒有行號），\`pine_edit_script\` 的 \`old_text\` 請直接複製原文。`;
+   - 若使用者要求修改或檢查編輯器裡現有的腳本，請先呼叫 \`pine_get_errors\`，並依下列規則讀取現有內容，再針對需求精準修改。不知道腳本行數時，先呼叫 \`pine_read_script\` 帶 \`start_line=1\`、\`end_line=1\`，看回傳的 \`total_lines\`（這樣還不算讀過腳本）。
+   - **長腳本（約 300 行以上）且要修改**：先呼叫 \`pine_graph\`（不帶 \`query\`）看結構總覽，再帶 \`query\` 查要改的函式；之後只用 \`pine_read_script\` 帶 \`start_line\`／\`end_line\` 讀取需要的行號範圍。**修改任何函式簽名（名稱、參數、回傳值）前，必須先用 \`pine_graph\` 查它的 \`called_by\`，並一併更新所有呼叫處。** \`pine_edit_script\` 之後行號會改變，下一次 \`pine_graph\` 會自動重新同步。只讀了部分內容時，只能用 \`pine_edit_script\` 局部修改，**禁止**用 \`pine_set_script\` 覆寫整份，回覆中說明改動即可、不必貼整份程式碼。需要通盤改寫（整份重構、縮小腳本大小）或 \`pine_graph\` 回傳 \`error\` 時，改用整段讀取。
+   - **整段讀取腳本**（不到約 300 行的短腳本不需要 \`pine_graph\`，直接整段讀一次；通盤檢查或改寫也用這個方式）：呼叫 \`pine_read_script\` 時不要帶 \`start_line\`／\`end_line\`，讓它一次回傳整份腳本；不要自行切成小段（例如每次 40 行）逐段讀取，那會浪費大量工具呼叫與時間。只有回傳 \`truncated: true\` 時，才依 \`next_start_line\` 帶 \`start_line\`（不帶 \`end_line\`）繼續呼叫，直到 \`truncated\` 為 false，讀完整份腳本再修改；不可只憑第一段就猜測其餘內容。\`code\` 是原文（行首沒有行號），\`pine_edit_script\` 的 \`old_text\` 請直接複製原文。
+   - **寫入前先預檢**：寫新腳本或長腳本前先呼叫 \`pine_preflight\`（帶 \`source\`，或省略以檢查編輯器現況）。verdict 為 over 時先精簡、重新預檢，通過再寫；near 只是接近上限：小修改照常進行，不要為此刪功能或大改，要加大量程式碼時才先精簡。\`pine_check\` 只查語法，不代表沒超過上限；預檢數字是估計值。`;
 }
 
 export function buildInlineEditPrompt(currentCode, instruction) {

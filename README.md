@@ -70,6 +70,8 @@ https://github.com/user-attachments/assets/7af86394-3a25-4dbe-b414-cf9cb414608d
 
 - 內建 10 組策略範本（雙均線＋ATR 停損、SuperTrend＋EMA 過濾、唐奇安海龜突破、TTM Squeeze、SMC BOS＋FVG 回踩、VWAP 回踩、MACD 零軸金叉、RSI 背離、MTF 共振、ATR 分批加碼）、1 組指標範本（布林通道＋RSI 均值回歸）與 2 組除錯範本（重繪檢查、修復編譯錯誤）。
 - 產生腳本後自動呼叫 TradingView 編譯檢查，有錯誤就回傳給模型修正（單輪最多檢查 3 次，可在設定關閉）。
+- **寫入前預檢**：在本機估算編譯後 token 數（TradingView 上限 100,256）、plot、`request.*`、變數數量與迴圈負載，超過上限時先精簡再寫入。數字是估算，不會實際執行腳本。
+- **長腳本索引**：安裝 helper 與 [CodeGraph](https://github.com/colbymchenry/codegraph) 後，AI 修改約 300 行以上的腳本時可直接查函式與呼叫關係。
 - 寫入前先開啟全新空白腳本，避免覆蓋你原本開著的腳本。
 - Pine 編輯器內的「AI 修改」浮動對話窗（含差異預覽），以及編譯錯誤彈窗內的「AI 修復全部錯誤／僅修復此錯誤」按鈕。
 - 讀取策略回測報告與輸入參數；「逐字稿轉腳本」可把交易教學逐字稿轉為 Pine 腳本。
@@ -110,6 +112,7 @@ AI 在需要時會呼叫這些以程式碼計算的工具（而不是憑印象�
 
 - 僅支援 **Windows + Chrome**，需要 Node.js 20 以上與已安裝並登入的 CLI。
 - 可選擇模型與推理強度；CLI 只能使用 ChartPilot 提供的圖表工具，嘗試使用內建的 Bash／檔案等工具時整輪會被中止。
+- 模型清單會自動更新，並在同系列有新版時自動改用（可在設定關閉）；API 金鑰模式也適用。
 - CLI 版本過舊時，設定畫面可「檢查版本」，並以「一鍵更新」執行 helper 內固定的更新指令（不接受任意指令）。
 - 使用訂閱可能受廠商服務條款約束；設定畫面會顯示各廠商的提醒，請自行評估帳號風險。
 
@@ -264,6 +267,8 @@ AI 透過 function calling 使用下列工具。
 | 圖表控制 | `change_symbol` / `set_resolution` | 切換商品／時框（有限流保護） |
 | Pine | `pine_read_script` / `pine_set_script` / `pine_edit_script` | 讀取、寫入、局部修改 |
 | | `pine_check` / `pine_get_errors` | 編譯檢查與讀取錯誤 |
+| | `pine_preflight` | 在本機估算 token、各項上限與迴圈負載 |
+| | `pine_graph` | 查詢長腳本的函式與呼叫關係（需 helper 與 CodeGraph） |
 | | `pine_restore_backup` | 還原上一版 |
 | 策略 | `get_strategy_report` / `get_strategy_inputs` | 回測績效與輸入參數 |
 | 進階分析 | `quick_backtest` / `historical_analogs` | 快速回測／歷史相似走勢 |

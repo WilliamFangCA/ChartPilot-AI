@@ -2947,3 +2947,20 @@ html[data-minimal="true"] .cp-send-btn svg {
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* 模型清單：更新按鈕、自動選用勾選與切換提示 */
+.cp-model-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cp-model-notice {
+  color: var(--cp-warn);
+}
+
+.cp-model-notice[hidden] {
+  display: none;
+}

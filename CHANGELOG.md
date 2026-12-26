@@ -1,5 +1,13 @@
 # 版本紀錄
 
+## 1.8.0
+- **模型清單自動更新**：設定頁的模型清單改為自動向供應商讀取（每 24 小時背景更新，也可按「更新模型清單」）；訂閱登入會詢問本機的 Claude、Codex、agy CLI。未填金鑰的 OpenAI、Claude、Gemini、DeepSeek 改用 OpenRouter 的公開清單。
+- **自動選用最新模型**：同系列有新版時自動改用（例如 Opus 5.5 → Opus 5.6），不會跨系列也不會降版；切換後會顯示提示，可在設定關閉，手動選舊版時會自動關閉。Claude CLI 尚未列出的新模型會先測試一次，成功才切換。
+- **內建預設模型更新**：Claude Opus 5.6、GPT-6.3-Astra、Codex 的 GPT-6-Luna；已儲存的設定會保留。
+- **Pine 預檢**：寫入 TradingView 前先在本機估算編譯後 token 數、plot、`request.*`、變數數量與迴圈負載，並列出最耗 token 的函式。這是估算，不會實際執行腳本。
+- **Pine 腳本索引（CodeGraph）**：修改約 300 行以上的腳本時，AI 可直接查函式、呼叫者與被呼叫者，不必反覆重讀整份腳本。需安裝 helper 與 [CodeGraph](https://github.com/colbymchenry/codegraph)；沒有安裝時照舊讀取腳本。
+- **Pine「loop back」加強**：AI 可指定最多 3 個時框截圖檢查；加到圖表後會再檢查一次錯誤。可在設定開啟「Pine 自動儲存到 TradingView」（預設關閉，因為可能蓋掉編輯器中原本開著的腳本）。
+
 ## 1.7.0
 - **訂閱登入（本機 CLI）單回合時限放寬為 24 小時、每回合最多 3000 次工具呼叫**：長時間、高推理強度的任務不再在 45 分鐘被中斷；單次工具仍為 5 分鐘。helper 暫存資料夾的清理改為 48 小時。
 - **Pine 腳本整段讀取**：提示詞與 `pine_read_script` 說明改為第一次呼叫不帶 `start_line`／`end_line`，一次取得整份腳本；只有回傳 `truncated: true` 才接續讀取，避免 AI 每次只讀 40 行、浪費大量工具呼叫與時間。

@@ -15,7 +15,7 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": true
@@ -31,7 +31,7 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": true
@@ -49,7 +49,7 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": true
@@ -67,7 +67,7 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": true
@@ -173,7 +173,7 @@
     "protocol": "openai",
     "baseUrl": "https://x.example/v1",
     "apiKey": "k",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": true
@@ -191,7 +191,7 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -297,7 +297,7 @@
     "protocol": "openai",
     "baseUrl": "https://x.example/v1",
     "apiKey": "k",
-    "model": "gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -315,7 +315,7 @@
     "protocol": "anthropic",
     "baseUrl": "https://api.anthropic.com/v1",
     "apiKey": "",
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -421,7 +421,7 @@
     "protocol": "openai",
     "baseUrl": "https://x.example/v1",
     "apiKey": "k",
-    "model": "claude-opus-5-5",
+    "model": "claude-opus-5-6",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -563,7 +563,7 @@
     "protocol": "openai",
     "baseUrl": "https://openrouter.ai/api/v1",
     "apiKey": "",
-    "model": "anthropic/claude-opus-5.5",
+    "model": "anthropic/claude-opus-5.6",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -669,7 +669,7 @@
     "protocol": "openai",
     "baseUrl": "https://x.example/v1",
     "apiKey": "k",
-    "model": "anthropic/claude-opus-5.5",
+    "model": "anthropic/claude-opus-5.6",
     "temperature": 0.2,
     "reasoningEffort": "high",
     "keyOptional": false
@@ -686,19 +686,19 @@
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra"
+    "model": "gpt-6.3-astra"
    },
    "openai": {
     "protocol": "openai",
     "baseUrl": "https://api.openai.com/v1",
     "apiKey": "",
-    "model": "gpt-6.2-astra"
+    "model": "gpt-6.3-astra"
    },
    "anthropic": {
     "protocol": "anthropic",
     "baseUrl": "https://api.anthropic.com/v1",
     "apiKey": "",
-    "model": "claude-opus-5-5"
+    "model": "claude-opus-5-6"
    },
    "gemini": {
     "protocol": "gemini",
@@ -710,7 +710,7 @@
     "protocol": "openai",
     "baseUrl": "https://openrouter.ai/api/v1",
     "apiKey": "",
-    "model": "anthropic/claude-opus-5.5"
+    "model": "anthropic/claude-opus-5.6"
    }
   }
  },
@@ -720,11 +720,11 @@
    "name": "自訂 API 端點 (OpenAI 相容)",
    "protocol": "openai",
    "defaultBaseUrl": "https://api.openai.com/v1",
-   "defaultModel": "gpt-6.2-astra",
+   "defaultModel": "gpt-6.3-astra",
    "suggestedModels": [
-    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
-    "claude-opus-5-5",
+    "claude-opus-5-6",
     "gemini-4-carbon",
     "deepseek-v4-pro"
    ],
@@ -738,9 +738,9 @@
    "name": "OpenAI 官方",
    "protocol": "openai",
    "defaultBaseUrl": "https://api.openai.com/v1",
-   "defaultModel": "gpt-6.2-astra",
+   "defaultModel": "gpt-6.3-astra",
    "suggestedModels": [
-    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
     "gpt-6-luna"
@@ -755,10 +755,10 @@
    "name": "Anthropic Claude",
    "protocol": "anthropic",
    "defaultBaseUrl": "https://api.anthropic.com/v1",
-   "defaultModel": "claude-opus-5-5",
+   "defaultModel": "claude-opus-5-6",
    "suggestedModels": [
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
     "claude-haiku-5-5"
    ],
    "placeholderUrl": "https://api.anthropic.com/v1",
@@ -788,11 +788,11 @@
    "name": "OpenRouter",
    "protocol": "openai",
    "defaultBaseUrl": "https://openrouter.ai/api/v1",
-   "defaultModel": "anthropic/claude-opus-5.5",
+   "defaultModel": "anthropic/claude-opus-5.6",
    "suggestedModels": [
-    "anthropic/claude-opus-5.5",
-    "anthropic/claude-sonnet-5.5",
-    "openai/gpt-6.2-astra",
+    "anthropic/claude-opus-5.6",
+    "anthropic/claude-sonnet-5.6",
+    "openai/gpt-6.3-astra",
     "google/gemini-4-carbon",
     "deepseek/deepseek-v4.1-flash"
    ],

@@ -39,11 +39,11 @@ test('B3 cli preset + vendors (claude, codex, agy)', async () => {
   assert.equal(p.keyOptional, true);
   assert.equal(p.name, '訂閱制（本機 CLI）');
   assert.deepEqual(Object.keys(S.CLI_VENDORS), ['claude', 'codex', 'agy']);
-  assert.equal(S.CLI_VENDORS.claude.defaultModel, 'claude-opus-5-5');
-  assert.equal(S.CLI_VENDORS.codex.defaultModel, 'gpt-5.6-luna');
+  assert.equal(S.CLI_VENDORS.claude.defaultModel, 'claude-opus-5-6');
+  assert.equal(S.CLI_VENDORS.codex.defaultModel, 'gpt-6-luna');
   assert.equal(S.CLI_VENDORS.agy.defaultModel, 'gemini-4-hydrogen');
-  assert.deepEqual(S.CLI_VENDORS.claude.models, ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
-  assert.deepEqual(S.CLI_VENDORS.codex.models, ['gpt-5.6-luna']);
+  assert.deepEqual(S.CLI_VENDORS.claude.models, ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']);
+  assert.deepEqual(S.CLI_VENDORS.codex.models, ['gpt-6-luna', 'gpt-5.6-luna']);
   const cfg = await S.getApiConfig();
   assert.equal(cfg.profiles.cli.cliVendor, 'claude');
 });

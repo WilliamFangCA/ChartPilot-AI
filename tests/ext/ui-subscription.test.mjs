@@ -29,7 +29,7 @@ test('U2 per-vendor model/effort survive a vendor switch', async () => {
   assert.equal(back.profiles.cli.efforts.claude, 'max');
   assert.equal(back.profiles.cli.models.agy, 'my-custom-model');
   assert.equal(back.profiles.cli.efforts.agy, 'none');
-  assert.equal(back.profiles.cli.models.codex, 'gpt-5.6-luna');
+  assert.equal(back.profiles.cli.models.codex, 'gpt-6-luna');
   const ep = S.getActiveEndpoint(back);
   assert.equal(ep.cliVendor, 'agy');
   assert.equal(ep.model, 'my-custom-model');
@@ -75,7 +75,7 @@ test('U5 old cp_api_config loads; API effort unchanged; legacy cli aliases migra
   assert.equal(ep.providerId, 'openai');
   assert.equal(ep.reasoningEffort, 'xhigh');
   assert.equal(ep.model, 'gpt-x');
-  assert.equal(cfg.profiles.cli.models.claude, 'claude-opus-5-5', 'opus alias migrated');
+  assert.equal(cfg.profiles.cli.models.claude, 'claude-opus-5-6', 'opus alias migrated');
   assert.equal(cfg.profiles.cli.efforts.claude, 'xhigh', 'global effort carried into cli vendor');
   assert.equal(cfg.profiles.cli.efforts.codex, 'xhigh');
   assert.equal(S.REASONING_EFFORT_LEVELS.join(), 'low,medium,high,xhigh,max');

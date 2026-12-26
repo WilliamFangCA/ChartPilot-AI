@@ -13,6 +13,8 @@ import * as popularTools from './analysis/popular.js';
 import * as riskTools from './analysis/risk.js';
 import * as taifexTools from './analysis/taifex.js';
 import * as wavesTools from './analysis/waves.js';
+import { runPineGraph } from './pine-graph.js';
+import { runPineCheck, runPineEditScript, runPineGetErrors, runPinePreflight, runPineSetScript } from './pine-preflight.js';
 
 export const TOOL_LABELS_ZH = {
   get_symbol_interval: '讀取當前商品與時框',
@@ -43,10 +45,12 @@ export const TOOL_LABELS_ZH = {
   get_strategy_report: '讀取策略回測績效報告',
   get_strategy_inputs: '讀取策略輸入參數',
   pine_read_script: '讀取 Pine 編輯器程式碼',
+  pine_graph: '查詢 Pine 腳本結構索引',
   pine_set_script: '寫入程式碼至 Pine 編輯器',
   pine_edit_script: '局部修改 Pine 編輯器程式碼',
   pine_get_errors: '讀取 Pine 編輯器編譯錯誤',
   pine_check: '執行 TradingView 編譯語法檢查',
+  pine_preflight: '本機預檢 Pine 上限與負載',
   pine_restore_backup: '還原上一版 Pine 程式碼備份',
 };
 
@@ -75,6 +79,15 @@ Object.assign(TOOL_LABELS_ZH, {
   validate_wave_count: '驗證波浪計數',
   project_wave_targets: '推算波浪目標價',
 });
+
+/** 頁面會寫入、但只給側邊欄用的內部動作：沒有公開給 AI，模型自己叫出名稱也不執行 */
+export const PANEL_ONLY_ACTIONS = new Set([
+  'pine_save',
+  'pine_add_to_chart',
+  'load_pine',
+  'save_ai_drawings_to_tv_cloud',
+  'restore_ai_drawings',
+]);
 
 /**
  * 客戶端強制攔截確認的破壞性操作清單（不依賴遠端標記，保障使用者圖表安全）
@@ -533,15 +546,30 @@ export const PINE_TOOLS = [
     name: 'pine_read_script',
     description:
       '讀取使用者目前在 TradingView Pine 編輯器中打開的程式碼與行數。' +
-      '請整段讀取：第一次呼叫不要帶任何參數（不要帶 start_line／end_line），工具會一次回傳整份腳本（或大小上限內的最大一段）。' +
+      '整段讀取時：第一次呼叫不要帶任何參數（不要帶 start_line／end_line），工具會一次回傳整份腳本（或大小上限內的最大一段）。' +
       '不要自行切成小段（例如每次 40 行）逐段讀取。只有回傳 truncated: true 時（附 total_lines、returned {start,end}、next_start_line），' +
       '才以 start_line=next_start_line 且不帶 end_line 繼續呼叫，直到 truncated 為 false，讀完整份腳本後再修改。' +
+      '例外：修改約 300 行以上的現有腳本時，先用 pine_graph，再依它給的行號帶 start_line／end_line 只讀需要的範圍。' +
       'code 為原文、行首沒有行號，可直接複製到 pine_edit_script 的 old_text。',
     parameters: {
       type: 'object',
       properties: {
-        start_line: { type: 'integer', description: '起始行號（1 起算，含此行）。第一次讀取請省略（從第 1 行開始）；只在 truncated 為 true 時填入 next_start_line。' },
-        end_line: { type: 'integer', description: '結束行號（含此行）。通常請省略（讀到結尾，一次取得最多內容）；不要用它把腳本切成小段讀取。' },
+        start_line: { type: 'integer', description: '起始行號（1 起算，含此行）。整段讀取時第一次請省略（從第 1 行開始），truncated 為 true 時填入 next_start_line；讀長腳本的特定區塊時填入該區塊起始行。' },
+        end_line: { type: 'integer', description: '結束行號（含此行）。整段讀取時請省略（讀到結尾，一次取得最多內容）；只讀特定區塊或查行數時才填；不要用它把整份腳本切成小段讀取。' },
+      },
+    },
+  },
+  {
+    name: 'pine_graph',
+    description:
+      '用本機 CodeGraph 索引查詢編輯器裡目前的 Pine 腳本（工具自己讀整份腳本，不必先讀）。修改約 300 行以上的現有腳本時先用它；較短的腳本直接用 pine_read_script 整段讀取。' +
+      '不帶 query：結構總覽（函式、方法、型別、enum 與全域變數的名稱、起訖行號、calls、called_by）。' +
+      '帶 query（函式名稱或關鍵字）：回傳符合者的原文程式碼（無行號，可直接當 pine_edit_script 的 old_text）與呼叫者、被呼叫者。' +
+      '每次呼叫都讀最新內容，修改後會自動重新同步索引。回傳 error 時改用 pine_read_script。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要查的符號名稱或關鍵字（可用空白分隔多個）；省略則回傳結構總覽。' },
       },
     },
   },
@@ -552,11 +580,14 @@ export const PINE_TOOLS = [
   },
   {
     name: 'pine_set_script',
-    description: '將完整的 Pine Script 程式碼寫入 Pine 編輯器（寫入前會自動建立備份，若編輯器為唯讀會回報提示）。',
+    description:
+      '將完整的 Pine Script 程式碼寫入 Pine 編輯器（寫入前會自動建立備份，若編輯器為唯讀會回報提示）。' +
+      '寫入前先做本機預檢：估計超過 TradingView 上限時不寫入並回傳報告，精簡後再試，確定要照原樣寫入才帶 force: true。',
     parameters: {
       type: 'object',
       properties: {
         code: { type: 'string', description: '完整的 Pine Script 程式碼。' },
+        force: { type: 'boolean', description: '本機預檢判定超過上限時仍要寫入。一般省略。' },
       },
       required: ['code'],
     },
@@ -575,13 +606,27 @@ export const PINE_TOOLS = [
   },
   {
     name: 'pine_check',
-    description: '將 Pine Script 原始碼送交 TradingView 內建編譯檢查器測試是否能無錯編譯（不會儲存雲端檔案）。',
+    description:
+      '將 Pine Script 原始碼送交 TradingView 內建編譯檢查器測試是否能無錯編譯（不會儲存雲端檔案）。' +
+      'TradingView 的這項檢查只涵蓋語法，不檢查編譯 token、plot 數等上限；結果另附本機預檢 preflight（估計值）。',
     parameters: {
       type: 'object',
       properties: {
         source: { type: 'string', description: '要檢查語法的完整 Pine Script 程式碼。' },
       },
       required: ['source'],
+    },
+  },
+  {
+    name: 'pine_preflight',
+    description:
+      '本機預檢（估計值，不連網）：編譯 token、plot 數、request.* 呼叫、單一作用域變數、迴圈負載與最大的函式。' +
+      '寫入新腳本或長腳本之前先用它；省略 source 就檢查編輯器裡的整份腳本（不必先讀）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: '要預檢的完整 Pine Script 程式碼；省略則讀取編輯器目前的腳本。' },
+      },
     },
   },
   {
@@ -621,6 +666,7 @@ export function createTurnToolExecutor({ execOnChart, confirmDestructive, onRequ
   let resolutionSwitchCount = 0;
   let lastSwitchAt = 0;
   let pineCheckCount = 0;
+  let pineWritten = false; // 本回合寫入過 Pine：之後的錯誤標記可能是舊版的
 
   return async function executeTool(name, args = {}) {
     // args 可能是 null／非物件（模型送出壞 JSON 時），一律當成空物件
@@ -719,7 +765,26 @@ export function createTurnToolExecutor({ execOnChart, confirmDestructive, onRequ
       }
     }
 
+    // 3c. Pine 腳本索引：讀整份腳本後交給本機 helper 查詢（失敗只回工具錯誤）
+    if (name === 'pine_graph') {
+      return runPineGraph(args, execOnChart);
+    }
+
+    // 3d. Pine 本機預檢（src/lib/pine-preflight.js）：寫入前估計上限，預檢失敗不擋寫入
+    if (name === 'pine_preflight') return runPinePreflight(args, execOnChart);
+    if (name === 'pine_check') return runPineCheck(args, execOnChart);
+    if (name === 'pine_set_script' || name === 'pine_edit_script') {
+      const run = name === 'pine_set_script' ? runPineSetScript : runPineEditScript;
+      const out = await run(args, execOnChart);
+      if (out?.status === 'ok') pineWritten = true;
+      return out;
+    }
+    if (name === 'pine_get_errors') return runPineGetErrors(args, execOnChart, pineWritten);
+
     // 4. 其餘工具交由 TradingView 頁面內的 page-bridge 毫秒級執行
+    if (PANEL_ONLY_ACTIONS.has(name)) {
+      return { status: 'error', result: { error: `${name} 只能由使用者或側邊欄執行，AI 不能呼叫。` } };
+    }
     const chartOut = await execOnChart(name, args);
     if (learning && (name === 'draw_position' || name === 'draw_batch')) {
       try {

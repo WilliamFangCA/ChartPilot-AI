@@ -67,7 +67,7 @@ test('B4 start message per P2; callbacks in message order; toolResult echoes cal
   assert.equal(start.type, 'start');
   assert.match(start.turnId, UUID);
   assert.equal(start.vendor, 'claude');
-  assert.equal(start.model, 'claude-opus-5-5'); // blank model -> vendor default (D2)
+  assert.equal(start.model, 'claude-opus-5-6'); // blank model -> vendor default (D2)
   assert.equal(start.effort, 'xhigh');
   assert.equal(start.systemPrompt, 'SYS');
   assert.equal(start.prompt, '分析');
@@ -104,7 +104,7 @@ test('B4 model: endpoint model wins; codex default model fills blank; effort fal
   await B.runCliToolLoop({ endpoint: endpointOf({ cliVendor: 'codex' }), systemPrompt: '', history: h, executeTool: async () => ({}) });
   await B.runCliToolLoop({ endpoint: endpointOf({ cliVendor: 'claude', model: 'opus', reasoningEffort: 'weird' }), systemPrompt: '', history: h, executeTool: async () => ({}) });
   assert.equal(ports[0].sent[0].vendor, 'codex');
-  assert.equal(ports[0].sent[0].model, 'gpt-5.6-luna');
+  assert.equal(ports[0].sent[0].model, 'gpt-6-luna');
   assert.equal(ports[1].sent[0].model, 'opus');
   assert.equal(ports[1].sent[0].effort, 'high');
   assert.deepEqual(ports[1].sent[0].tools, []);
@@ -364,7 +364,7 @@ test('streamCliTurn: one-shot, tools [] in start, returns {text,thinking,toolCal
 test('testCliConnection: ok / failure / helper missing / timeout', async () => {
   const ports = scripted((p, s) => p.emit({ type: 'testResult', ok: true, code: 'OK', message: 'OK', vendor: s.vendor, cliPath: 'c', cliVersion: '2.1.201', reply: 'OK', latencyMs: 1234 }));
   const ok = await B.testCliConnection(endpointOf({ cliVendor: 'codex' }));
-  assert.deepEqual(ports[0].sent[0], { v: 1, type: 'test', vendor: 'codex', model: 'gpt-5.6-luna', bypassLocalProxy: true });
+  assert.deepEqual(ports[0].sent[0], { v: 1, type: 'test', vendor: 'codex', model: 'gpt-6-luna', bypassLocalProxy: true });
   assert.equal(ok.ok, true);
   assert.equal(ok.code, 'OK');
   assert.equal(ok.cliVersion, '2.1.201');
@@ -415,7 +415,7 @@ test('A3 checkCliVersion: sends version msg with bypass flag; maps versionResult
     };
   });
   const r = await B.checkCliVersion(endpointOf({ bypassLocalProxy: false }));
-  assert.deepEqual(port.sent[0], { v: 1, type: 'version', vendor: 'claude', model: 'claude-opus-5-5', bypassLocalProxy: false });
+  assert.deepEqual(port.sent[0], { v: 1, type: 'version', vendor: 'claude', model: 'claude-opus-5-6', bypassLocalProxy: false });
   assert.equal(r.ok, true);
   assert.equal(r.outdated, true);
   assert.equal(r.minVersion, '2.1.280');

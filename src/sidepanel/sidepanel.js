@@ -56,6 +56,20 @@ import {
 import { resolveApiEndpointUrl, testEndpointConnection } from '../lib/llm.js';
 import { cliErrorText, checkCliVersion, runCliUpdate } from '../lib/cli-bridge.js';
 import { getCliAccount } from '../lib/cli-account.js';
+import {
+  catalogTarget,
+  readCatalog,
+  entryFor,
+  refreshCatalog,
+  runModelSync,
+  mergeModelList,
+  upgradeCandidates,
+  isAutoLatest,
+  setAutoLatest,
+  catalogStatusText,
+  switchNoticeText,
+  MAX_CHIPS,
+} from '../lib/model-catalog.js';
 import { runAgentTurn } from '../lib/agent.js';
 import {
   createMonitor,
@@ -85,11 +99,14 @@ import {
 } from '../lib/drawing-keep.js';
 import {
   PINE_LOOP_MAX_ROUNDS,
+  PINE_LOOP_MAX_TIMEFRAMES,
   VERSION_STATUS_TEXT,
+  autoScriptName,
   autoSendState,
   buildAutoTurnLabel,
   buildCompileFixPrompt,
   buildScreenshotJudgePrompt,
+  captureTimeframeShots,
   checkLoopContext,
   createLoopState,
   decideAfterCheck,
@@ -97,11 +114,15 @@ import {
   loopResultText,
   loopSleep,
   makeVersionEntry,
+  maybeAutoSave,
+  errorsKey,
   pineVersionFilename,
+  planScreenshotTimeframes,
   shouldStartLoop,
   summarizeStudyValues,
   turnWroteCode,
 } from '../lib/pine-loop.js';
+import { recordTokenCount, tokenCountFromErrors } from '../lib/pine-preflight.js';
 
 // ── 訊息操作列圖示（S3 存成範本 / C1 複製 / R1 重新生成）──────
 const ICON_MSG_SAVE = `<svg viewBox="0 0 24 24" fill="none" width="14" height="14" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v6h6M12 11v6M9 14h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
@@ -120,6 +141,7 @@ let prefs = {
   confirmDestructive: true,
   autoVerifyPine: true,
   pineLoopBack: true,
+  pineAutoSave: false,
   defaultMode: 'copilot',
   chatFontSize: 13,
   uiFontSize: 12,
@@ -286,6 +308,15 @@ const el = {
   cliAccountRow: document.getElementById('cp-cli-account-row'),
   cliAccount: document.getElementById('cp-cli-account'),
   cliAccountRefresh: document.getElementById('cp-cli-account-refresh'),
+  modelRefresh: document.getElementById('cp-model-refresh'),
+  modelAuto: document.getElementById('cp-model-auto'),
+  modelStatus: document.getElementById('cp-model-status'),
+  modelNotice: document.getElementById('cp-model-notice'),
+  cliModelRefresh: document.getElementById('cp-cli-model-refresh'),
+  cliModelAuto: document.getElementById('cp-cli-model-auto'),
+  cliModelStatus: document.getElementById('cp-cli-model-status'),
+  cliModelNotice: document.getElementById('cp-cli-model-notice'),
+  obModelNotice: document.getElementById('cp-ob-model-notice'),
   cliUpdate: document.getElementById('cp-cli-update'),
   cliUpdateText: document.getElementById('cp-cli-update-text'),
   cliUpdateCmd: document.getElementById('cp-cli-update-cmd'),
@@ -298,6 +329,7 @@ const el = {
   prefConfirm: document.getElementById('cp-pref-confirm'),
   prefVerifyPine: document.getElementById('cp-pref-verify-pine'),
   prefPineLoop: document.getElementById('cp-pref-pine-loop'),
+  prefPineAutoSave: document.getElementById('cp-pref-pine-autosave'),
   tempSlider: document.getElementById('cp-temp-slider'),
   tempVal: document.getElementById('cp-temp-val'),
   effortSelect: document.getElementById('cp-effort-select'),
@@ -1143,6 +1175,221 @@ function readCliModelInput(vendorId) {
   return el.cliModel.value || v.defaultModel;
 }
 
+// ── 模型清單與自動選用最新（邏輯在 src/lib/model-catalog.js） ──
+let catalogState = { entries: {}, tests: {}, notices: {} };
+let modelSyncChain = Promise.resolve();
+// 欄位上目前的模型：判斷手動改選是不是「較舊」時要知道前一個
+let shownModel = '';
+let obShownModel = '';
+
+async function reloadCatalog() {
+  catalogState = await readCatalog();
+}
+
+/** 只在沒有任何生成、設定草稿或引導精靈時才可以改已儲存的模型 */
+function modelSyncIdle() {
+  return !isGenerating && !pineLoopBusy && !pineLoop && !monitor?.getStatus().inFlight
+    && el.settingsModal.hidden && el.obModal.hidden;
+}
+
+/** 背景更新使用中供應商的清單，需要時換到最新模型（不阻塞、不拋錯；一次只跑一個） */
+function syncModels() {
+  modelSyncChain = modelSyncChain.then(async () => {
+    const { switched } = await runModelSync({
+      loadConfig: getApiConfig,
+      saveConfig: (cfg) => {
+        apiConfig = cfg;
+        updateHeaderApiStatus();
+        return saveApiConfig(cfg);
+      },
+      isIdle: modelSyncIdle,
+      onEntry: () => void reloadCatalog(),
+    });
+    await reloadCatalog();
+    if (switched) showDrawToast(switchNoticeText(switched));
+  }).catch((err) => console.warn('model sync failed', err));
+}
+
+function builtinModels(target) {
+  return target.kind === 'cli'
+    ? CLI_VENDORS[target.vendor].models
+    : PROVIDER_PRESETS[target.providerId]?.suggestedModels || [];
+}
+
+/** 抓到的清單合併內建清單 */
+function modelChoices(target, current, max) {
+  const entry = entryFor(catalogState, target);
+  return mergeModelList({ models: entry?.models || [], builtins: builtinModels(target), current, max });
+}
+
+function markModelChips(container, value) {
+  container.querySelectorAll('.cp-model-chip').forEach((c) => {
+    c.classList.toggle('active', c.textContent === value);
+  });
+}
+
+function fillModelChips(container, ids, selected, onPick) {
+  container.innerHTML = '';
+  for (const m of ids) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `cp-model-chip${m === selected ? ' active' : ''}`;
+    chip.textContent = m;
+    chip.addEventListener('click', () => onPick(m));
+    container.appendChild(chip);
+  }
+}
+
+/** 手動選了同系列較舊的模型：關掉該供應商的自動選用，並說明 */
+function noteManualModel(apiCfg, chosen, previous, noticeEl, checkboxEl) {
+  const target = catalogTarget(apiCfg);
+  if (!chosen || !isAutoLatest(apiCfg, target)) return;
+  const entry = entryFor(catalogState, target);
+  // CLI 實測失敗過的 ID 不算「更新的版本」
+  const known = [...(entry?.models || []).map((m) => m.id), ...builtinModels(target), previous]
+    .filter((id) => id && !(target.kind === 'cli' && catalogState.tests[`${target.vendor}:${id}`]?.ok === false));
+  if (!upgradeCandidates(chosen, known).length) return;
+  setAutoLatest(apiCfg, target, false);
+  if (checkboxEl) checkboxEl.checked = false;
+  noticeEl.textContent = `你選了較舊的模型 ${chosen}，已關閉這個供應商的「自動選用最新模型」。`;
+  noticeEl.hidden = false;
+}
+
+/** 勾選框、狀態列、切換提示 */
+function renderModelTools(target, current, ui) {
+  ui.auto.checked = isAutoLatest(draftApiConfig, target);
+  ui.status.textContent = catalogStatusText(entryFor(catalogState, target));
+  const last = catalogState.notices[target.key];
+  ui.notice.textContent = last && last.to === current ? switchNoticeText(last) : '';
+  ui.notice.hidden = !ui.notice.textContent;
+}
+
+function cliModelUi() {
+  return { auto: el.cliModelAuto, status: el.cliModelStatus, notice: el.cliModelNotice };
+}
+
+function apiModelUi() {
+  return { auto: el.modelAuto, status: el.modelStatus, notice: el.modelNotice };
+}
+
+/** CLI 模型下拉：清單 + 「自訂…」。refresh＝清單更新後原地重畫，保留還沒打字的「自訂…」 */
+function renderCliModelOptions(vendorId, model, { refresh = false } = {}) {
+  const v = CLI_VENDORS[vendorId];
+  const target = catalogTarget(draftApiConfig, 'cli');
+  const entry = entryFor(catalogState, target);
+  const unverified = new Set((entry?.models || [])
+    .filter((m) => m.unverified && !catalogState.tests[`${vendorId}:${m.id}`]?.ok)
+    .map((m) => m.id));
+  const list = modelChoices(target, '', Infinity);
+  const keepCustom = refresh && el.cliModel.value === CLI_CUSTOM_MODEL && !el.cliModelCustom.value.trim();
+  el.cliModel.innerHTML = '';
+  for (const m of list) {
+    const o = document.createElement('option');
+    o.value = m;
+    o.textContent = `${m}${m === v.defaultModel ? '（預設）' : ''}${unverified.has(m) ? '（未驗證）' : ''}`;
+    el.cliModel.appendChild(o);
+  }
+  const custom = document.createElement('option');
+  custom.value = CLI_CUSTOM_MODEL;
+  custom.textContent = '自訂…';
+  el.cliModel.appendChild(custom);
+  const isListed = !keepCustom && list.includes(model);
+  el.cliModel.value = isListed ? model : CLI_CUSTOM_MODEL;
+  el.cliModelCustom.value = isListed || keepCustom ? '' : model;
+  el.cliModelCustom.hidden = isListed;
+  shownModel = model;
+  renderModelTools(target, model, cliModelUi());
+}
+
+function pickApiModel(model) {
+  const previous = el.modelInput.value.trim();
+  el.modelInput.value = model;
+  updateResolvedUrlPreview();
+  markModelChips(el.modelChips, model);
+  syncCurrentProviderDraftFromInputs();
+  noteManualModel(draftApiConfig, model, previous, el.modelNotice, el.modelAuto);
+  shownModel = model;
+}
+
+/** API 模型快捷標籤 + 清單狀態 */
+function renderApiModels(providerId) {
+  const target = catalogTarget(draftApiConfig, providerId);
+  const current = el.modelInput.value.trim();
+  fillModelChips(el.modelChips, modelChoices(target, current, MAX_CHIPS), current, pickApiModel);
+  shownModel = current;
+  renderModelTools(target, current, apiModelUi());
+}
+
+/** 清單更新後重畫目前這一頁（保留欄位內容） */
+function renderModelSection() {
+  if (!draftApiConfig) return;
+  syncCurrentProviderDraftFromInputs();
+  const pid = draftApiConfig.activeProvider;
+  if (PROVIDER_PRESETS[pid]?.protocol === 'cli') {
+    renderCliModelOptions(renderedCliVendor, readCliModelInput(renderedCliVendor), { refresh: true });
+  } else {
+    renderApiModels(pid);
+  }
+}
+
+/** 「更新模型清單」：用畫面上（可能尚未儲存）的網址與金鑰重抓 */
+async function handleRefreshModels(button) {
+  if (!draftApiConfig) return;
+  syncCurrentProviderDraftFromInputs();
+  const target = catalogTarget(draftApiConfig);
+  button.disabled = true;
+  button.textContent = '更新中…';
+  try {
+    await refreshCatalog(target, { force: true });
+    await reloadCatalog();
+  } catch (err) {
+    console.warn('model list refresh failed', err);
+  } finally {
+    button.disabled = false;
+    button.textContent = '更新模型清單';
+  }
+  if (!el.settingsModal.hidden) renderModelSection();
+}
+
+/** 手動打字改模型、勾選框、更新按鈕 */
+function bindModelCatalogEvents() {
+  el.modelRefresh.addEventListener('click', () => void handleRefreshModels(el.modelRefresh));
+  el.cliModelRefresh.addEventListener('click', () => void handleRefreshModels(el.cliModelRefresh));
+  for (const [box, notice] of [[el.modelAuto, el.modelNotice], [el.cliModelAuto, el.cliModelNotice]]) {
+    box.addEventListener('change', () => {
+      if (!draftApiConfig) return;
+      syncCurrentProviderDraftFromInputs();
+      setAutoLatest(draftApiConfig, catalogTarget(draftApiConfig), box.checked);
+      notice.hidden = true;
+    });
+  }
+  el.modelInput.addEventListener('change', () => {
+    const previous = shownModel;
+    syncCurrentProviderDraftFromInputs();
+    shownModel = el.modelInput.value.trim();
+    markModelChips(el.modelChips, shownModel);
+    noteManualModel(draftApiConfig, shownModel, previous, el.modelNotice, el.modelAuto);
+  });
+  const onCliPick = () => {
+    // 剛切到「自訂…」還沒打字：先不判斷
+    if (el.cliModel.value === CLI_CUSTOM_MODEL && !el.cliModelCustom.value.trim()) return;
+    const previous = shownModel;
+    syncCurrentProviderDraftFromInputs();
+    shownModel = readCliModelInput(renderedCliVendor);
+    noteManualModel(draftApiConfig, shownModel, previous, el.cliModelNotice, el.cliModelAuto);
+  };
+  el.cliModel.addEventListener('change', onCliPick);
+  el.cliModelCustom.addEventListener('change', onCliPick);
+  el.obModelInput.addEventListener('change', () => {
+    if (!obDraft) return;
+    const previous = obShownModel;
+    syncOnboardingApiDraft();
+    obShownModel = el.obModelInput.value.trim();
+    markModelChips(el.obModelChips, obShownModel);
+    noteManualModel(obDraft.api, obShownModel, previous, el.obModelNotice, null);
+  });
+}
+
 function syncCurrentProviderDraftFromInputs() {
   if (!draftApiConfig) return;
   const pid = draftApiConfig.activeProvider;
@@ -1164,9 +1411,12 @@ function syncCurrentProviderDraftFromInputs() {
       efforts,
       model: cliModelOf({ models }, vendor),
       bypassLocalProxy: el.cliBypass.checked,
+      ...(prev.autoLatest !== undefined && { autoLatest: prev.autoLatest }),
     };
   } else {
+    const autoLatest = draftApiConfig.profiles[pid]?.autoLatest;
     draftApiConfig.profiles[pid] = {
+      ...(autoLatest !== undefined && { autoLatest }),
       protocol: el.protocolSelect.value,
       baseUrl: el.baseUrlInput.value.trim(),
       apiKey: el.apiKeyInput.value.trim(),
@@ -1190,23 +1440,8 @@ function renderCliPanel(prof) {
   renderedCliVendor = vendorId;
   el.cliVendor.value = vendorId;
 
-  // 模型：該廠商的清單 + 「自訂…」
-  const model = cliModelOf(prof, vendorId);
-  el.cliModel.innerHTML = '';
-  for (const m of v.models) {
-    const o = document.createElement('option');
-    o.value = m;
-    o.textContent = m === v.defaultModel ? `${m}（預設）` : m;
-    el.cliModel.appendChild(o);
-  }
-  const custom = document.createElement('option');
-  custom.value = CLI_CUSTOM_MODEL;
-  custom.textContent = '自訂…';
-  el.cliModel.appendChild(custom);
-  const isListed = v.models.includes(model);
-  el.cliModel.value = isListed ? model : CLI_CUSTOM_MODEL;
-  el.cliModelCustom.value = isListed ? '' : model;
-  el.cliModelCustom.hidden = isListed;
+  // 模型：抓到的清單＋內建清單 + 「自訂…」
+  renderCliModelOptions(vendorId, cliModelOf(prof, vendorId));
 
   fillEffortOptions(vendorId, cliEffortOf(prof, vendorId, draftApiConfig.reasoningEffort));
 
@@ -1269,22 +1504,8 @@ function renderSettingsModalProvider(providerId) {
   el.apiKeyInput.placeholder = preset.placeholderKey;
   el.modelInput.value = prof.model || preset.defaultModel;
 
-  // 渲染推薦模型快捷標籤
-  el.modelChips.innerHTML = '';
-  for (const m of preset.suggestedModels || []) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = `cp-model-chip${m === el.modelInput.value.trim() ? ' active' : ''}`;
-    chip.textContent = m;
-    chip.addEventListener('click', () => {
-      el.modelInput.value = m;
-      updateResolvedUrlPreview();
-      el.modelChips.querySelectorAll('.cp-model-chip').forEach((c) => {
-        c.classList.toggle('active', c.textContent === m);
-      });
-    });
-    el.modelChips.appendChild(chip);
-  }
+  // 渲染推薦模型快捷標籤與清單狀態
+  renderApiModels(providerId);
 
   el.testResult.hidden = true;
   updateResolvedUrlPreview();
@@ -1435,6 +1656,7 @@ function openSettingsModal(initialTab = 'api') {
   el.prefConfirm.checked = prefs.confirmDestructive;
   el.prefVerifyPine.checked = prefs.autoVerifyPine;
   el.prefPineLoop.checked = prefs.pineLoopBack !== false;
+  el.prefPineAutoSave.checked = prefs.pineAutoSave === true;
   el.tempSlider.value = String(draftApiConfig.temperature ?? 0.2);
   el.tempVal.textContent = Number(draftApiConfig.temperature ?? 0.2).toFixed(1);
   for (const k of Object.keys(cliStatusByVendor)) delete cliStatusByVendor[k];
@@ -1457,6 +1679,7 @@ function closeSettingsModal() {
   // 更新進行中就關閉設定視窗：取消（helper 會停止更新行程）
   try { cliUpdateAbort?.abort(); } catch (_) {}
   el.settingsModal.hidden = true;
+  syncModels(); // 存檔可能換了供應商；開著設定時延後的切換也在這裡套用
 }
 
 async function handleTestApi() {
@@ -1523,6 +1746,7 @@ async function handleSaveApi() {
     confirmDestructive: el.prefConfirm.checked,
     autoVerifyPine: el.prefVerifyPine.checked,
     pineLoopBack: el.prefPineLoop.checked,
+    pineAutoSave: el.prefPineAutoSave.checked,
     chatFontSize: draftPersonal ? draftPersonal.chatFontSize : prefs.chatFontSize,
     uiFontSize: draftPersonal ? draftPersonal.uiFontSize : prefs.uiFontSize,
     accentColor: draftPersonal ? draftPersonal.accentColor : prefs.accentColor,
@@ -1536,6 +1760,7 @@ async function handleSaveApi() {
   applyPineLoopPref();
   draftPersonal = null;
   el.settingsModal.hidden = true;
+  syncModels(); // 存檔可能換了供應商／金鑰／勾選
 }
 
 // ── 3b. 全新使用者 2 步驟引導精靈（先稱呼與字體 → 再設定 API）──
@@ -1575,6 +1800,7 @@ function syncOnboardingApiDraft() {
     baseUrl: el.obBaseUrlInput.value.trim(),
     apiKey: el.obApiKeyInput.value.trim(),
     model: el.obModelInput.value.trim(),
+    ...(obDraft.api.profiles[pid]?.autoLatest !== undefined && { autoLatest: obDraft.api.profiles[pid].autoLatest }),
   };
 }
 
@@ -1600,20 +1826,18 @@ function renderOnboardingProvider(providerId) {
   el.obApiKeyInput.placeholder = preset.placeholderKey;
   el.obModelInput.value = prof.model || preset.defaultModel;
 
-  el.obModelChips.innerHTML = '';
-  for (const m of preset.suggestedModels || []) {
-    const chip = document.createElement('button');
-    chip.type = 'button';
-    chip.className = `cp-model-chip${m === el.obModelInput.value.trim() ? ' active' : ''}`;
-    chip.textContent = m;
-    chip.addEventListener('click', () => {
-      el.obModelInput.value = m;
-      el.obModelChips.querySelectorAll('.cp-model-chip').forEach((c) => {
-        c.classList.toggle('active', c.textContent === m);
-      });
-    });
-    el.obModelChips.appendChild(chip);
-  }
+  // 晶片用快取的模型清單（沒有就是內建清單）
+  el.obModelNotice.hidden = true;
+  obShownModel = el.obModelInput.value.trim();
+  const target = catalogTarget(obDraft.api, providerId);
+  fillModelChips(el.obModelChips, modelChoices(target, obShownModel, MAX_CHIPS), obShownModel, (m) => {
+    const previous = el.obModelInput.value.trim();
+    el.obModelInput.value = m;
+    markModelChips(el.obModelChips, m);
+    syncOnboardingApiDraft();
+    noteManualModel(obDraft.api, m, previous, el.obModelNotice, null);
+    obShownModel = m;
+  });
   el.obTestResult.hidden = true;
 }
 
@@ -1750,6 +1974,7 @@ async function handleOnboardingFinish() {
   updateHeaderApiStatus();
   obDraft = null;
   el.obModal.hidden = true;
+  syncModels();
 }
 
 async function handleOnboardingSkip() {
@@ -2720,9 +2945,9 @@ async function sendUserMessage(overrideText = null, options = {}) {
   }
 }
 
-// ── P4：Pine loop back 自動檢查迴圈（改完程式碼 → 存本機版本 → 查編譯錯誤 → 加到圖表 → 截圖 → AI 判斷，最多 5 輪）──
+// ── P4：Pine loop back 自動檢查迴圈（改完程式碼 → 存本機版本 → 查編譯錯誤 → 加到圖表 → 再查一次錯誤 → 截圖（可多時框）→ AI 判斷，最多 10 輪）──
 // 判斷規則都在 src/lib/pine-loop.js；這裡只負責呼叫圖表、存版本與送出自動回合。
-// 任何失敗只結束迴圈並提示，不會中斷對話；不會按 Ctrl+S，也不會存到 TradingView 雲端。
+// 任何失敗只結束迴圈並提示，不會中斷對話。使用者開啟 pineAutoSave（預設關閉）時，加到圖表後仍無錯的輪次才呼叫 pine_save。
 
 function applyPineLoopPref() {
   const on = prefs.pineLoopBack !== false;
@@ -2851,6 +3076,7 @@ async function continuePineLoopAfterTurn({ aiMsg, turnOutcome, auto, autoReplay,
       endPineLoop(d.reason, d.detail || '');
       return;
     }
+    st.timeframes = Array.isArray(d.timeframes) ? d.timeframes : []; // AI 在這則回覆指定的截圖時框（下一次檢查用）
     await runPineLoopCheck(st.id);
   } catch (err) {
     if (err?.name === 'AbortError') return; // 停止鍵已結束迴圈
@@ -2882,11 +3108,14 @@ async function runPineLoopCheck(loopId) {
     if (er.status !== 'ok') throw new Error(er.result?.error || '無法讀取編譯錯誤');
     const errors = Array.isArray(er.result?.errors) ? er.result.errors : [];
     const warnings = Array.isArray(er.result?.warnings) ? er.result.warnings : [];
-    const dec = decideAfterCheck(pineLoop, { errors });
+    const before = pineLoop;
+    // 程式碼改過、token 數卻和上一輪一模一樣：是還沒更新的舊標記，等加到圖表後再讀一次才算數
+    const staleToken = errors.length > 0 && errors.every((e) => tokenCountFromErrors([e])) && errorsKey(errors) === before.lastErrorsKey;
+    const dec = decideAfterCheck(before, { errors: staleToken ? [] : errors });
     pineLoop = { ...dec.state, versions: (dec.state.versions || 0) + 1 };
     const st = pineLoop;
 
-    // 每一輪都存一個本機版本（不寫回 TradingView 雲端）
+    // 每一輪都存一個本機版本
     await addPineVersion(
       makeVersionEntry({
         code,
@@ -2900,17 +3129,22 @@ async function runPineLoopCheck(loopId) {
     if (!alive()) return;
 
     if (dec.action === 'stop') return void endPineLoop(dec.reason, dec.detail || '');
-    if (dec.action === 'fix-errors') {
+    const sendFix = async (errs, warns) => {
       const round = st.round + 1;
+      // token 超量：記下實測值校正本機預檢，並把最大的函式放進修正提示
+      const preflight = tokenCountFromErrors(errs) ? await recordTokenCount(code, errs).catch(() => null) : null;
+      if (!alive()) return;
       const prompt = buildCompileFixPrompt({
+        preflight,
         originalRequest: st.originalRequest,
         round,
         maxRounds: st.maxRounds,
-        errors,
-        warnings,
+        errors: errs,
+        warnings: warns,
       });
-      return void (await sendPineLoopTurn('fix', prompt, null, ac));
-    }
+      await sendPineLoopTurn('fix', prompt, null, ac);
+    };
+    if (dec.action === 'fix-errors') return void (await sendFix(errors, warnings));
 
     // 3. 沒有編譯錯誤：加到圖表 → 等圖表繪製 → 截圖 + 指標數值
     const add = await execOnChart('pine_add_to_chart', {});
@@ -2921,9 +3155,23 @@ async function runPineLoopCheck(loopId) {
         : { clicked: false, reason: add.result?.error || '無法執行加到圖表' };
     await loopSleep(addInfo.clicked ? 2500 : 600, ac.signal);
     if (!alive()) return;
-    const cap = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' }).catch(() => null);
+    // token 超量等錯誤要到加入圖表時才會出現：再讀一次，有錯就走修正，不拿去做截圖判斷
+    const late = await execOnChart('pine_get_errors', {});
     if (!alive()) return;
-    const shot = cap?.ok && cap.dataUrl ? await compressImageDataUrl(cap.dataUrl).catch(() => null) : null;
+    const lateOk = late.status === 'ok' && Array.isArray(late.result?.errors);
+    const lateErrors = lateOk ? late.result.errors : staleToken ? errors : []; // 讀不到就沿用先前的 token 錯誤，不當作通過
+    if (lateErrors.length) {
+      const lateDec = decideAfterCheck(before, { errors: lateErrors }); // 用檢查前的狀態，才認得出「和上一輪相同的錯誤」
+      pineLoop = { ...lateDec.state, versions: st.versions };
+      if (lateDec.action === 'stop') return void endPineLoop(lateDec.reason, lateDec.detail || '');
+      return void (await sendFix(lateErrors, Array.isArray(late.result?.warnings) ? late.result.warnings : []));
+    }
+    // 使用者開啟了自動儲存才存；確定加到圖表後也沒有錯誤才存（失敗不中斷迴圈）
+    const saveInfo = prefs.pineAutoSave === true && addInfo.clicked && lateOk ? await maybeAutoSave(dec, () => autoSavePineScript(st)) : null; // 閘門在 pine-loop.js（有測試）
+    if (!alive()) return;
+    const { images: shotImages, shots } = await captureJudgeShots(st, ac, alive);
+    if (!alive()) return;
+    const shot = shotImages.length > 0;
     const sv = await execOnChart('get_all_study_values', {});
     if (!alive()) return;
     // 最終確認（已達上限）：同一輪號、只判斷不修正
@@ -2933,16 +3181,60 @@ async function runPineLoopCheck(loopId) {
       round: final ? st.round : st.round + 1,
       maxRounds: st.maxRounds,
       addToChart: addInfo,
-      screenshotOk: Boolean(shot),
+      screenshotOk: shot,
+      shots,
+      save: saveInfo,
       studyValues: sv.status === 'ok' ? summarizeStudyValues(sv.result) : '',
       warnings,
       final,
     });
-    await sendPineLoopTurn(final ? 'final' : 'judge', prompt, shot ? [shot] : null, ac);
+    await sendPineLoopTurn(final ? 'final' : 'judge', prompt, shot ? shotImages : null, ac);
   } finally {
     if (pineLoopAbort === ac) pineLoopAbort = null;
     if (pineLoopBusy && !pineLoopAbort) setPineLoopBusy(false);
   }
+}
+
+/** 自動儲存腳本到 TradingView（pine_save）；任何失敗都回傳 {saved:false, reason}，不丟錯 */
+async function autoSavePineScript(st) {
+  const name = autoScriptName(chartState.symbol || st?.symbol);
+  try {
+    const r = await execOnChart('pine_save', { name });
+    if (r.status === 'ok' && r.result && typeof r.result === 'object') return r.result;
+    return { saved: false, name, reason: r.result?.error || '無法執行儲存' };
+  } catch (err) {
+    return { saved: false, name, reason: err?.message || String(err) };
+  }
+}
+
+/** 截一張目前圖表的圖（壓縮後的 dataUrl；失敗回傳 null） */
+async function captureChartShot() {
+  const cap = await chrome.runtime.sendMessage({ type: 'CAPTURE_CHART' }).catch(() => null);
+  return cap?.ok && cap.dataUrl ? await compressImageDataUrl(cap.dataUrl).catch(() => null) : null;
+}
+
+/**
+ * 截圖：AI 沒指定時框 → 只截目前時框（舊行為）。有指定 → 目前時框先截，其餘逐一切換（最多 3 次）後截圖，
+ * 最後（含中止、出錯）一定用 finally 切回使用者原本的時框（1 次切回）。
+ * 回傳 { images: dataUrl[], shots: [{tf, ok}] }；images 與 shots 中 ok 的項目順序一致。
+ */
+async function captureJudgeShots(st, ac, alive) {
+  const origTf = String(chartState.interval || '').trim(); // 使用者原本的時框（切回用，原字串）
+  const plan = origTf ? planScreenshotTimeframes(st.timeframes, origTf).slice(0, PINE_LOOP_MAX_TIMEFRAMES) : [];
+  if (!plan.length) {
+    const one = await captureChartShot();
+    return { images: one ? [one] : [], shots: [] };
+  }
+  // 切換／截圖／finally 切回的邏輯在 pine-loop.js（captureTimeframeShots，有測試）；切換未 settled 的時框不截圖、標 ok:false
+  return await captureTimeframeShots({
+    plan,
+    origTf,
+    switchTo: (tf) => execOnChart('set_resolution', { resolution: tf }),
+    capture: () => captureChartShot(),
+    alive,
+    wait: (ms) => loopSleep(ms, ac.signal),
+    onRestoreFail: (tf) => showDrawToast(`無法自動切回原本的時框 ${tf}，請手動切回`, 'warn'),
+  });
 }
 
 /** 送出一個自動回合（走一般 sendUserMessage：停止、歷史、保存都照常） */
@@ -4681,6 +4973,8 @@ async function init() {
   applyPineLoopPref();
   updateSendButtonState();
   void runUpdateCheck(false); // 開啟側邊欄時自動檢查（24 小時內最多連網一次，失敗靜默）
+  bindModelCatalogEvents();
+  await reloadCatalog();
 
   // 全新使用者自動啟動 2 步驟引導（先設定稱呼與文字大小，再引導設定 API）
   if (!prefs.onboardingDone) {
@@ -4691,6 +4985,8 @@ async function init() {
       openOnboarding();
     }
   }
+
+  syncModels(); // 模型清單過期就在背景更新（不阻塞；引導精靈開著時等關閉才套用）
 
   // 通知背景腳本側邊欄已開啟
   chrome.windows?.getCurrent?.().then((win) => {

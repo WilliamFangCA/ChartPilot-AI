@@ -273,11 +273,11 @@
       <!-- F4：對話中釘選範本快捷列（僅於對話進行中且有釘選項目時顯示） -->
       <div id="cp-pinned-bar" class="cp-pinned-bar" hidden aria-label="已釘選快捷範本"></div>
 
-      <!-- Pine 模式：loop back 自動檢查迴圈開關（改完程式碼 → 存版本 → 查編譯錯誤 → 加到圖表 → 截圖 → AI 判斷，最多 5 輪） -->
+      <!-- Pine 模式：loop back 自動檢查迴圈開關（改完程式碼 → 存版本 → 查編譯錯誤 → 加到圖表 → 再查一次錯誤 → 截圖（可多時框）→ AI 判斷，最多 10 輪） -->
       <div id="cp-pine-loop-bar" class="cp-pine-loop-bar" hidden>
-        <label class="cp-pine-loop-toggle" title="AI 修改 Pine 程式碼後，自動存本機版本、檢查編譯錯誤、加到圖表並截圖讓 AI 確認，最多 5 輪">
+        <label class="cp-pine-loop-toggle" title="AI 修改 Pine 程式碼後，自動存本機版本、檢查編譯錯誤，編譯無錯就加到圖表並截圖（AI 可指定最多 3 個時框）讓 AI 確認，最多 10 輪">
           <input type="checkbox" id="cp-pine-loop-check" class="cp-checkbox" checked />
-          <span>🔁 自動檢查迴圈 (最多 5 輪)</span>
+          <span>🔁 自動檢查迴圈 (最多 10 輪)</span>
         </label>
         <span id="cp-pine-loop-status" class="cp-pine-loop-status"></span>
         <button type="button" id="cp-pine-versions-btn" class="cp-link-btn" title="查看、還原或下載每一輪自動儲存的 Pine 程式碼（只存在本機）">版本紀錄</button>
@@ -337,7 +337,7 @@
           </div>
         </div>
         <div class="cp-modal-body">
-          <p class="cp-pref-sub">自動檢查迴圈每一輪都會在這裡存一份程式碼（最多 50 筆），只存在本機，不會存到 TradingView 雲端。</p>
+          <p class="cp-pref-sub">自動檢查迴圈每一輪都會在這裡存一份程式碼（最多 50 筆），這份版本紀錄只存在本機，不會自動存到 TradingView：請自行按 Ctrl+S，或在設定開啟「Pine 自動儲存到 TradingView」。</p>
           <div id="cp-pine-versions-list" class="cp-pine-versions-list"></div>
         </div>
       </div>
@@ -497,6 +497,15 @@
                 hidden
                 style="margin-top:6px"
               />
+              <div class="cp-model-tools">
+                <button type="button" id="cp-cli-model-refresh" class="cp-btn-ghost cp-btn-sm">更新模型清單</button>
+                <label class="cp-tpl-opt-check">
+                  <input type="checkbox" id="cp-cli-model-auto" checked />
+                  <span>自動選用最新模型（同系列）</span>
+                </label>
+              </div>
+              <p id="cp-cli-model-status" class="cp-field-hint" role="status"></p>
+              <p id="cp-cli-model-notice" class="cp-field-hint cp-model-notice" role="status" hidden></p>
 
               <details id="cp-cli-guide" class="cp-cli-guide">
                 <summary>安裝與登入教學（第一次使用請展開）</summary>
@@ -523,11 +532,20 @@
                 type="text"
                 id="cp-model-input"
                 class="cp-input"
-                placeholder="例如 gpt-6.2-astra 或 claude-opus-5-5"
+                placeholder="例如 gpt-6.3-astra 或 claude-opus-5-6"
                 autocomplete="off"
                 spellcheck="false"
               />
               <div id="cp-model-chips" class="cp-model-chips"></div>
+              <div class="cp-model-tools">
+                <button type="button" id="cp-model-refresh" class="cp-btn-ghost cp-btn-sm">更新模型清單</button>
+                <label class="cp-tpl-opt-check">
+                  <input type="checkbox" id="cp-model-auto" checked />
+                  <span>自動選用最新模型（同系列）</span>
+                </label>
+              </div>
+              <p id="cp-model-status" class="cp-field-hint" role="status"></p>
+              <p id="cp-model-notice" class="cp-field-hint cp-model-notice" role="status" hidden></p>
             </div>
 
             <!-- 連線測試結果顯示區 -->
@@ -555,10 +573,18 @@
 
               <div class="cp-pref-row">
                 <div class="cp-pref-text">
-                  <span class="cp-pref-title">🔁 Pine 自動檢查迴圈 (最多 5 輪)</span>
-                  <span class="cp-pref-sub">AI 修改編輯器程式碼後，自動存本機版本、檢查編譯錯誤、加到圖表並截圖讓 AI 確認，直到通過或達 5 輪。（與 Pine 輸入框上方的勾選框同步）</span>
+                  <span class="cp-pref-title">🔁 Pine 自動檢查迴圈 (最多 10 輪)</span>
+                  <span class="cp-pref-sub">AI 修改編輯器程式碼後，自動存本機版本、檢查編譯錯誤；編譯無錯就加到圖表並截圖（AI 可指定最多 3 個時框，截完切回你原本的時框）讓 AI 確認，直到通過或達 10 輪。（與 Pine 輸入框上方的勾選框同步）</span>
                 </div>
                 <input type="checkbox" id="cp-pref-pine-loop" class="cp-checkbox" checked />
+              </div>
+
+              <div class="cp-pref-row">
+                <div class="cp-pref-text">
+                  <span class="cp-pref-title">Pine 自動儲存到 TradingView</span>
+                  <span class="cp-pref-sub">預設關閉。開啟後，自動檢查迴圈中沒有錯誤的輪次會按下 TradingView 的儲存。注意：可能蓋掉編輯器中原本開著的腳本，請先開新腳本再讓 AI 寫。關閉時請自行按 Ctrl+S；每一輪仍會存在本機的「版本紀錄」。</span>
+                </div>
+                <input type="checkbox" id="cp-pref-pine-autosave" class="cp-checkbox" />
               </div>
 
               <div class="cp-pref-row">
@@ -864,8 +890,9 @@
 
             <div class="cp-form-group">
               <label class="cp-field-label" for="cp-ob-model-input">模型名稱 (Model ID)</label>
-              <input type="text" id="cp-ob-model-input" class="cp-input" placeholder="例如 gpt-6.2-astra 或 claude-opus-5-5" autocomplete="off" spellcheck="false" />
+              <input type="text" id="cp-ob-model-input" class="cp-input" placeholder="例如 gpt-6.3-astra 或 claude-opus-5-6" autocomplete="off" spellcheck="false" />
               <div id="cp-ob-model-chips" class="cp-model-chips"></div>
+              <p id="cp-ob-model-notice" class="cp-field-hint cp-model-notice" role="status" hidden></p>
             </div>
 
             <div class="cp-ob-test-row">

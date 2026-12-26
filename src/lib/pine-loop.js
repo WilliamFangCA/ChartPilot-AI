@@ -5,13 +5,16 @@
  *   Pine 模式回合成功寫入程式碼（pine_set_script / pine_edit_script）
  *   → 讀編輯器程式碼並存一個本機版本 → 讀編譯錯誤
  *   → 有錯：自動送出「修正編譯錯誤」回合
- *   → 無錯：按「加到圖表／更新圖表」→ 等圖表繪製 → 截圖 → 自動送出「截圖比對」回合，
- *     AI 判斷正確就回覆 [PINE_OK]，否則直接用工具改程式碼 → 下一輪。
+ *   → 無錯：按「加到圖表／更新圖表」→ 等圖表繪製 → 再查一次錯誤（使用者開啟自動儲存時，此時才 pine_save）
+ *     → 截圖（AI 可在上一則回覆最後用 `TIMEFRAMES: 15,60,240` 指定最多 3 個時框，截完會切回使用者原時框）
+ *     → 自動送出「截圖比對」回合，AI 判斷正確就回覆 [PINE_OK]，否則直接用工具改程式碼 → 下一輪。
  *   最多 PINE_LOOP_MAX_ROUNDS 輪自動回合；最後一輪若又改了程式碼且編譯無錯，再做一次只判斷、不修正的
  *   「最終確認」回合（不增加輪數），之後停下來請使用者確認。
  */
 
-export const PINE_LOOP_MAX_ROUNDS = 5;
+export const PINE_LOOP_MAX_ROUNDS = 10;
+/** 每輪截圖最多切換到幾個時框（另加 1 次切回原時框） */
+export const PINE_LOOP_MAX_TIMEFRAMES = 3;
 export const PINE_OK_MARKER = '[PINE_OK]';
 export const PINE_VERSIONS_KEY = 'cp_pine_versions';
 export const PINE_VERSIONS_CAP = 50;
@@ -129,6 +132,7 @@ export function createLoopState({ originalRequest = '', symbol = '', maxRounds =
     lastErrorsKey: '',
     versions: 0, // 本迴圈已存的版本數
     finalJudge: false, // 已達上限後的「最終確認」回合（只判斷、不再修正）
+    timeframes: [], // AI 上一則回覆指定的截圖時框（下一次檢查用；空 = 只截目前時框）
   };
 }
 
@@ -162,6 +166,176 @@ export function judgementDetail(text, maxChars = 120) {
   return s.length > maxChars ? `${s.slice(0, maxChars)}…` : s;
 }
 
+// ── 截圖時框（AI 在回覆最後一行 `TIMEFRAMES: 15,60,240` 指定）────────────
+
+/** 單一時框字串 → TradingView 代碼（15、60、1D、1W…）；無效回傳 ''。支援 4H（= 240）、D／W／M（= 1D／1W／1M）。 */
+export function normalizeTimeframe(raw) {
+  const s = String(raw ?? '')
+    .replace(/[`*_"'「」()（）[\]]/g, '')
+    .trim()
+    .toUpperCase();
+  if (!s) return '';
+  let m = /^(\d{1,4})$/.exec(s); // 分鐘
+  if (m) return Number(m[1]) > 0 ? String(Number(m[1])) : '';
+  m = /^(\d{1,3})?([SDWM])$/.exec(s); // 秒、日、週、月
+  if (m) {
+    const n = m[1] === undefined ? 1 : Number(m[1]);
+    return n > 0 ? `${n}${m[2]}` : '';
+  }
+  m = /^(\d{1,2})H$/.exec(s); // 小時 → 分鐘
+  if (m && Number(m[1]) > 0) return String(Number(m[1]) * 60);
+  return '';
+}
+
+/**
+ * 從 AI 回覆取出 `TIMEFRAMES: 15, 60, 1D`：回傳去重、有效的時框陣列，最多 PINE_LOOP_MAX_TIMEFRAMES 個；
+ * 沒有這一行或都無效 → []。有多行時取最後一行；大小寫不拘（1d → 1D），無效項目略過。
+ */
+export function parseLoopTimeframes(text, max = PINE_LOOP_MAX_TIMEFRAMES) {
+  const lines = String(text || '').split(/\r?\n/);
+  let line = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /^[\s>*_#`-]*TIMEFRAMES[\s*_`]*[:：][\s*_`]*(.*)$/i.exec(lines[i]);
+    if (m) {
+      line = m[1];
+      break;
+    }
+  }
+  if (line == null) return [];
+  const out = [];
+  for (const part of line.split(/[,，、;；\s]+/)) {
+    const tf = normalizeTimeframe(part);
+    if (tf && !out.includes(tf)) out.push(tf);
+    if (out.length >= Math.max(0, Number(max) || 0)) break;
+  }
+  return out;
+}
+
+/** 時框代碼 → 顯示文字：15 → 15 分、240 → 4 小時、1D → 日線 */
+export function timeframeLabel(tf) {
+  const s = String(tf || '').toUpperCase();
+  let m = /^(\d+)$/.exec(s);
+  if (m) {
+    const n = Number(m[1]);
+    return n >= 60 && n % 60 === 0 ? `${n / 60} 小時（${s}）` : `${n} 分（${s}）`;
+  }
+  m = /^(\d+)([SDWM])$/.exec(s);
+  if (m) {
+    const unit = { S: '秒', D: '日', W: '週', M: '月' }[m[2]];
+    return `${m[1]} ${unit}（${s}）`;
+  }
+  return s;
+}
+
+/**
+ * 本輪要截圖的時框清單：[{tf, current}]。沒有指定 → []（呼叫端只截目前時框，舊行為）。
+ * 目前時框（current:true，不必切換）排在最前面，其餘維持 AI 指定的順序；
+ * 因為最多 3 個時框，所以最多 3 次切換 + 1 次切回原時框。
+ */
+export function planScreenshotTimeframes(timeframes, currentTf) {
+  const cur = normalizeTimeframe(currentTf);
+  const list = parseLoopTimeframes(`TIMEFRAMES: ${(Array.isArray(timeframes) ? timeframes : []).join(',')}`);
+  if (!list.length) return [];
+  const items = list.map((tf) => ({ tf, current: Boolean(cur) && tf === cur }));
+  return [...items.filter((x) => x.current), ...items.filter((x) => !x.current)];
+}
+
+/** 兩個時框字串是否同一個時框（"1D" = "D"、"60" = "60"、4H = 240）；任一邊無效 → false */
+export function resolutionsMatch(a, b) {
+  const x = normalizeTimeframe(a);
+  return Boolean(x) && x === normalizeTimeframe(b);
+}
+
+/** execOnChart('set_resolution') 的結果：只有 status ok 且橋接層回報 settled:true 才算切換成功（settled:false 不算） */
+export function isSwitchSettled(r) {
+  return Boolean(r) && r.status === 'ok' && Boolean(r.result) && r.result.settled === true;
+}
+
+/** 一張截圖的標記：切換沒成功就一律 ok:false（不能標成「已截到該時框」） */
+export function shotEntry(tf, { switchOk = true, captured = false } = {}) {
+  return { tf, ok: Boolean(switchOk) && Boolean(captured) };
+}
+
+/**
+ * 依 plan 逐一切換時框並截圖，最後（含中止、出錯）用 finally 切回原時框。回傳 { images, shots }。
+ * 注入：switchTo(tf) → execOnChart 結果；capture() → dataUrl|null；alive() → boolean；wait(ms)；onRestoreFail(origTf)。
+ * 切換未 settled：不截圖、標 ok:false，且之後不再假設圖表停在任何已知時框（下一項一定重新切換）。
+ */
+export async function captureTimeframeShots({ plan, origTf, switchTo, capture, alive = () => true, wait = async () => {}, onRestoreFail } = {}) {
+  const images = [];
+  const shots = [];
+  let live = normalizeTimeframe(origTf);
+  let switched = false;
+  try {
+    for (const item of Array.isArray(plan) ? plan : []) {
+      if (!alive()) break;
+      if (item.tf !== live) {
+        switched = true; // 先標記：即使切換中途出錯，finally 也會嘗試切回
+        const r = await switchTo(item.tf);
+        if (!isSwitchSettled(r)) {
+          live = ''; // 圖表實際停在哪個時框不明
+          shots.push(shotEntry(item.tf, { switchOk: false }));
+          continue;
+        }
+        live = item.tf;
+        await wait(800); // 等指標在新時框重算
+        if (!alive()) break;
+      }
+      const img = await capture();
+      shots.push(shotEntry(item.tf, { captured: Boolean(img) }));
+      if (img) images.push(img);
+    }
+  } finally {
+    if (switched) {
+      let back = await switchTo(origTf);
+      if (!back || back.status !== 'ok') back = await switchTo(origTf);
+      if (!back || back.status !== 'ok') {
+        if (typeof onRestoreFail === 'function') onRestoreFail(origTf);
+      }
+    }
+  }
+  return { images, shots };
+}
+
+/** 編譯無錯的輪次（decideAfterCheck 回 save:true）才執行 saveFn；回傳 saveFn 的結果，否則 null。sidepanel 的存檔閘門就是這個。 */
+export async function maybeAutoSave(dec, saveFn) {
+  if (!dec || dec.save !== true) return null;
+  return await saveFn();
+}
+
+// ── 自動儲存 ────────────────────────────────────────────────
+
+/** 本輪是否要自動存檔：只有「零編譯錯誤」的輪次才存（有錯的輪次不存） */
+export function shouldAutoSave(errors) {
+  return normalizeErrors(errors).length === 0;
+}
+
+/** 自動存檔結果 → 判斷提示裡的一行說明（失敗不中斷迴圈，只是告知 AI／使用者） */
+export function describeSaveResult(save) {
+  if (!save || typeof save !== 'object') return '自動儲存：未執行。';
+  if (save.saved) {
+    const name = save.name ? `「${String(save.name).slice(0, 80)}」` : '';
+    return `自動儲存：已把腳本${name}儲存到 TradingView。`;
+  }
+  const why = save.reason ? `（${String(save.reason).slice(0, 120)}）` : '';
+  return `自動儲存：這次未能儲存到 TradingView${why}，程式碼仍在編輯器中，請使用者手動按 Ctrl+S。`;
+}
+
+/** 新腳本（從未存過）的自動名稱：ChartPilot-<商品>-<YYYYMMDD-HHmm> */
+export function autoScriptName(symbol, now = Date.now()) {
+  const d = new Date(Number(now) || 0);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+  const raw = String(symbol || '');
+  const sym = (raw.includes(':') ? raw.split(':').pop() : raw).replace(/[^A-Za-z0-9_.-]+/g, '').slice(0, 24) || 'CHART';
+  return `ChartPilot-${sym.toUpperCase()}-${stamp}`;
+}
+
+/** 給 AI 的說明：可以用最後一行指定下一次檢查的截圖時框 */
+export const TIMEFRAMES_HINT =
+  `（選填）若這一輪你有修改程式碼，可以在回覆的最後一行單獨寫 \`TIMEFRAMES: 15,60,240\`（TradingView 時框代碼，例如 5、15、60、240、1D、1W；最多 ${PINE_LOOP_MAX_TIMEFRAMES} 個），` +
+  '指定下一次檢查要截哪些時框的圖來判斷這個指標；沒寫就只截目前時框，截完會自動切回使用者原本的時框。';
+
 /**
  * 目前環境是否仍可繼續：回傳停止原因或 null。
  * 商品只在兩邊都有值時比較（暫時讀不到商品不算換商品）。
@@ -175,11 +349,17 @@ export function checkLoopContext(state, { enabled, mode, symbol } = {}) {
   return null;
 }
 
+/** 只有 AI 真的指定了時框才加 timeframes 欄位（沒指定時維持舊的回傳形狀） */
+function withTimeframes(d, text) {
+  const tfs = parseLoopTimeframes(text);
+  return tfs.length ? { ...d, timeframes: tfs } : d;
+}
+
 /**
  * 一個回合（使用者回合 round=0，或自動回合 round>=1）結束後的下一步。
  * @param {object} state  createLoopState 的結果
  * @param {object} turn   { outcome:'ok'|'abort'|'error', enabled, mode, symbol, wroteCode, text, userInterrupted }
- * @returns {{action:'check'|'stop'|'none', reason:string}}
+ * @returns {{action:'check'|'stop'|'none', reason:string, timeframes?:string[]}}
  */
 export function decideAfterTurn(state, turn = {}) {
   if (!state) return { action: 'none', reason: 'no-loop' };
@@ -189,7 +369,9 @@ export function decideAfterTurn(state, turn = {}) {
   const ctx = checkLoopContext(state, turn);
   if (ctx) return { action: 'stop', reason: ctx };
   if ((state.round || 0) === 0) {
-    return turn.wroteCode ? { action: 'check', reason: 'start' } : { action: 'none', reason: 'no-code-written' };
+    return turn.wroteCode
+      ? withTimeframes({ action: 'check', reason: 'start' }, turn.text)
+      : { action: 'none', reason: 'no-code-written' };
   }
   // 最終確認回合（已達上限）：不再送修正。通過 → passed；又改了程式碼 → 停止（未驗證）；否則 → 達上限
   if (state.finalJudge) {
@@ -201,14 +383,15 @@ export function decideAfterTurn(state, turn = {}) {
   if (!turn.wroteCode) {
     return hasPineOkMarker(turn.text) ? { action: 'stop', reason: 'passed' } : { action: 'stop', reason: 'no-code' };
   }
-  return { action: 'check', reason: 'code-changed' };
+  return withTimeframes({ action: 'check', reason: 'code-changed' }, turn.text);
 }
 
 /**
  * 讀完編譯錯誤之後的下一步（純函式，回傳新狀態）。
  * 已達上限（第 maxRounds 輪的程式碼）：有錯 → 停止（附錯誤摘要）；無錯 → 最後一次截圖判斷
  * （reason 'final-judge'，state.finalJudge = true，不會再送修正回合）。
- * @returns {{state:object, action:'fix-errors'|'judge'|'stop', reason:string, detail?:string}}
+ * `save:true` = 這一輪零編譯錯誤，使用者開啟自動儲存時可存檔（加到圖表後再查無錯才存）（只有 'judge' 會帶；有錯的輪次不存）。
+ * @returns {{state:object, action:'fix-errors'|'judge'|'stop', reason:string, detail?:string, save?:boolean}}
  */
 export function decideAfterCheck(state, { errors } = {}) {
   const key = errorsKey(errors);
@@ -217,10 +400,10 @@ export function decideAfterCheck(state, { errors } = {}) {
   if (state?.finalJudge) return { state: next, action: 'stop', reason: 'max-rounds', detail: errorsDetail(errors) };
   if ((state?.round || 0) >= (state?.maxRounds || PINE_LOOP_MAX_ROUNDS)) {
     if (key) return { state: next, action: 'stop', reason: 'max-rounds', detail: errorsDetail(errors) };
-    return { state: { ...next, finalJudge: true }, action: 'judge', reason: 'final-judge' };
+    return { state: { ...next, finalJudge: true }, action: 'judge', reason: 'final-judge', save: true };
   }
   if (key) return { state: next, action: 'fix-errors', reason: 'compile-errors' };
-  return { state: next, action: 'judge', reason: 'no-errors' };
+  return { state: next, action: 'judge', reason: 'no-errors', save: true };
 }
 
 // ── 提示文字（繁體中文）────────────────────────────────────
@@ -243,8 +426,30 @@ export function buildAutoTurnLabel(kind, round, maxRounds = PINE_LOOP_MAX_ROUNDS
   return `🔁 自動檢查 ${round}/${maxRounds}・${what}`;
 }
 
+/** 「編譯 token 太多」時的精簡指引；不是這種錯誤回傳 ''。preflight 是 pine-preflight.js 的完整結果（可省略） */
+function tokenBlock(errors, preflight) {
+  const m = normalizeErrors(errors)
+    .map((e) => /too many tokens:?\s*([\d,]+)(?:\D*limit\D*([\d,]+))?/i.exec(e.message))
+    .find(Boolean);
+  if (!m) return '';
+  const real = Number(m[1].replace(/,/g, ''));
+  const limit = m[2] ? Number(m[2].replace(/,/g, '')) : 100256;
+  const lines = [`編譯後 token 超過上限：實際 ${real}，上限 ${limit}，至少要減少 ${Math.max(0, real - limit)}（建議多留 2,000 以上餘裕）。`];
+  const top = [...(Array.isArray(preflight?.top) ? preflight.top : [])].sort((a, b) => b.own - a.own).slice(0, 5);
+  if (top.length) {
+    lines.push('最大的函式（本機估計）：');
+    for (const f of top) lines.push(`- 第 ${f.line} 行 ${f.name}：本體約 ${f.own} token、呼叫 ${f.calls} 次（合計 ${f.total}）`);
+  }
+  lines.push(
+    '減法：精簡大函式本體並合併重複分支；用迴圈取代重複的敘述；固定字串改短；移除不需要的輸出（plot／表格／標籤）；' +
+      '減少呼叫處可以做，但只把呼叫改成迴圈通常省得很少。刪除沒用到的程式碼沒有幫助（編譯時本來就會丟掉）。' +
+      '寫入前用 pine_preflight 比較修改前後的估計值，確認減量足夠再寫。'
+  );
+  return lines.join('\n');
+}
+
 /** 有編譯錯誤時的自動提示（不附截圖） */
-export function buildCompileFixPrompt({ originalRequest, round, maxRounds = PINE_LOOP_MAX_ROUNDS, errors, warnings } = {}) {
+export function buildCompileFixPrompt({ originalRequest, round, maxRounds = PINE_LOOP_MAX_ROUNDS, errors, warnings, preflight } = {}) {
   const parts = [
     `【🔁 自動檢查 ${round}/${maxRounds}：編譯錯誤】`,
     requestBlock(originalRequest),
@@ -252,10 +457,15 @@ export function buildCompileFixPrompt({ originalRequest, round, maxRounds = PINE
   ];
   const w = normalizeErrors(warnings);
   if (w.length) parts.push(`警告（參考即可）：\n${fmtErrors(w, 8)}`);
+  const tooBig = tokenBlock(errors, preflight);
+  if (tooBig) parts.push(tooBig);
   parts.push(
-    '請先用 pine_read_script（不帶 start_line／end_line，整段讀取）讀取程式碼，再用 pine_edit_script（或必要時 pine_set_script）直接修正編輯器中的程式碼，' +
+    '請先用 pine_read_script（不帶 start_line／end_line，整段讀取）讀取程式碼；約 300 行以上的長腳本改為先用 pine_graph 查相關函式，再只讀錯誤行附近的範圍。' +
+      '接著用 pine_edit_script（或必要時 pine_set_script，但只讀過部分內容時不可用）直接修正編輯器中的程式碼，' +
       '修正後簡短說明改了什麼。不要只在回覆中貼程式碼；不要回覆 [PINE_OK]。'
   );
+  parts.push('是否自動儲存到 TradingView 由使用者在設定中決定（有編譯錯誤的輪次不會存），你不需要處理存檔。');
+  parts.push(TIMEFRAMES_HINT);
   return parts.join('\n\n');
 }
 
@@ -269,6 +479,8 @@ export function buildScreenshotJudgePrompt({
   studyValues = '',
   warnings,
   final = false,
+  save = null,
+  shots = [],
 } = {}) {
   const title = final ? '最終確認（截圖比對）' : '截圖比對';
   const parts = [`【🔁 自動檢查 ${round}/${maxRounds}：${title}】`, requestBlock(originalRequest)];
@@ -277,6 +489,18 @@ export function buildScreenshotJudgePrompt({
       ? '程式碼目前沒有編譯錯誤。附圖是加到圖表後的 TradingView 圖表截圖。'
       : '程式碼目前沒有編譯錯誤，但這次無法擷取圖表截圖，請依下方數值與程式碼判斷。'
   );
+  // 多時框：shots = [{tf, ok}]（依附圖順序）；只有一張且沒指定時框時維持舊敘述
+  const shotList = (Array.isArray(shots) ? shots : []).filter((x) => x && x.tf);
+  if (screenshotOk && shotList.length) {
+    const okShots = shotList.filter((x) => x.ok !== false);
+    parts.push(
+      `附圖依序是（共 ${okShots.length} 張）：\n` +
+        okShots.map((x, i) => `- 第 ${i + 1} 張：${timeframeLabel(x.tf)} 時框`).join('\n') +
+        '\n請在判斷時說明各時框的結果；截圖後圖表已自動切回使用者原本的時框。' +
+        (shotList.length > okShots.length ? `\n（${shotList.filter((x) => x.ok === false).map((x) => timeframeLabel(x.tf)).join('、')} 時框未能截圖）` : '')
+    );
+  }
+  if (save !== undefined && save !== null) parts.push(describeSaveResult(save));
   if (!addToChart || !addToChart.clicked) {
     const why = addToChart?.reason ? `（${String(addToChart.reason).slice(0, 120)}）` : '';
     parts.push(`注意：未能自動按下「加到圖表／更新圖表」按鈕${why}，圖表可能尚未更新為最新程式碼。`);
@@ -298,6 +522,7 @@ export function buildScreenshotJudgePrompt({
       `- 若正確：回覆的第一行只寫 ${PINE_OK_MARKER}（必須是整個回覆最前面的文字，前面不要有任何說明），接著簡短說明確認了哪些地方；這一輪不要再修改程式碼。\n` +
       `- 若不正確：說明哪裡不符，並直接用 pine_read_script / pine_edit_script 修正編輯器中的程式碼（不要寫 ${PINE_OK_MARKER}）。`
   );
+  parts.push(TIMEFRAMES_HINT);
   return parts.join('\n\n');
 }
 
@@ -325,7 +550,7 @@ export function loopResultText(reason, round, maxRounds = PINE_LOOP_MAX_ROUNDS, 
 // ── 本機版本紀錄（P2）──────────────────────────────────────
 
 /** 建立一筆版本紀錄 */
-export function makeVersionEntry({ code, symbol, round, errors, status, loopId, now = Date.now() } = {}) {
+export function makeVersionEntry({ code, symbol, round, errors, status, loopId, saved, now = Date.now() } = {}) {
   const src = String(code ?? '');
   const entry = {
     id: `pv_${Number(now).toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
@@ -337,6 +562,7 @@ export function makeVersionEntry({ code, symbol, round, errors, status, loopId, 
     status: String(status || 'checking'),
   };
   if (loopId) entry.loopId = String(loopId);
+  if (typeof saved === 'boolean') entry.saved = saved; // 這一輪是否已自動儲存到 TradingView
   if (src.length > PINE_VERSION_CODE_MAX) entry.truncated = true;
   return entry;
 }

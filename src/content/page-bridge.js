@@ -203,7 +203,68 @@
     } catch (_) {}
   }
 
-  function writeIntoEditor(ed, code) {
+  // ── 自動儲存的防覆寫追蹤：記住 AI 開始寫入前編輯器裡是哪支腳本 ──
+  // 用整支新程式碼蓋掉使用者原本開著的「另一支」腳本時標為 foreign，pine_save 就不存，以免蓋掉它的雲端版本。
+  const normCode = (s) => String(s || '').replace(/\r\n?/g, '\n').trim();
+  function declaredTitle(code) {
+    const m = /^[ \t]*(?:indicator|strategy|library)\s*\(\s*(?:title\s*=\s*)?(["'])((?:\\.|(?!\1).)*)\1/m.exec(normCode(code));
+    return m ? m[2].trim() : '';
+  }
+  const RE_GENERIC_TITLE = /^(my |untitled|unnamed|我的|未命名|無標題|无标题)/i; // 很多腳本共用的預設名稱，不能當作同一支的證據
+  /** 空白或 TradingView 新腳本範本：蓋掉它不會損失任何東西 */
+  function isBlankScript(code) {
+    const lines = normCode(code).split('\n').filter((l) => l.trim() && !l.trim().startsWith('//'));
+    return lines.length === 0 || (lines.length <= 4 && /^(my script|my strategy|untitled|我的腳本|我的脚本)/i.test(declaredTitle(code)));
+  }
+  /** 編輯器目前的內容是否仍是追蹤中的那支腳本（使用者可能手動改過，或換開別的腳本） */
+  function isTrackedScript(t, current, name) {
+    if (!t) return false;
+    if (normCode(current) === t.last) return true;
+    if (name && t.name) return name === t.name;
+    const title = declaredTitle(current);
+    return Boolean(title) && title === declaredTitle(t.last);
+  }
+  function currentScriptName() {
+    try { return pineEditorState().script_name || ''; } catch (_) { return ''; }
+  }
+  function isMostlyRewritten(prev, next) {
+    const lines = (s) => normCode(s).split('\n').map((l) => l.trim()).filter(Boolean);
+    const a = lines(prev);
+    const kept = new Set(lines(next));
+    return a.length > 0 && a.filter((l) => kept.has(l)).length < a.length / 2;
+  }
+  /** edit：局部修改（同一支腳本，標題改了也算）；否則是整支換掉 */
+  function trackWrite(prev, next, edit) {
+    const isEdit = edit && !isMostlyRewritten(prev, next); // 用局部修改換掉大半內容，等於換了一支腳本
+    const name = currentScriptName();
+    let t = window.__cp_pine_track;
+    if (!isTrackedScript(t, prev, name)) t = { base: normCode(prev), foreign: false };
+    if (isEdit) {
+      if (!t.foreign) t = { ...t, base: normCode(next) };
+    } else {
+      const title = declaredTitle(t.base);
+      const same = normCode(next) === t.base || (title && !RE_GENERIC_TITLE.test(title) && title === declaredTitle(next));
+      t = { ...t, foreign: !same && !isBlankScript(t.base) };
+    }
+    window.__cp_pine_track = { ...t, last: normCode(next), name };
+  }
+  /** 可以自動儲存回傳 ''，否則回傳原因 */
+  function autoSaveBlockReason(current) {
+    const t = window.__cp_pine_track;
+    if (!isTrackedScript(t, current, currentScriptName())) return '無法確認編輯器裡是 AI 剛寫入的腳本，為避免覆蓋其他腳本，未自動儲存';
+    if (!t.foreign) return '';
+    const title = declaredTitle(t.base);
+    return `編輯器原本開著另一支腳本${title ? `「${title.slice(0, 40)}」` : ''}，為避免覆蓋它的雲端版本，未自動儲存；請用「建立副本」或新腳本另存`;
+  }
+  /** 存檔成功後，編輯器內容就是一支真正的雲端腳本，不再當作空白新腳本 */
+  function trackSaved(current) {
+    const t = window.__cp_pine_track;
+    if (t) window.__cp_pine_track = { ...t, base: normCode(current), last: normCode(current), name: currentScriptName(), foreign: false };
+  }
+  // ── 防覆寫追蹤結束 ──
+
+  function writeIntoEditor(ed, code, isEdit = false) {
+    try { trackWrite(ed.getValue ? ed.getValue() : '', code, isEdit); } catch (_) { window.__cp_pine_track = null; }
     const model = ed.getModel ? ed.getModel() : null;
     if (model && model.getFullModelRange && ed.executeEdits) {
       const fullRange = model.getFullModelRange();
@@ -741,7 +802,7 @@
       );
     }
     const updated = src.replace(target, replacement);
-    writeIntoEditor(ed, updated);
+    writeIntoEditor(ed, updated, true);
     return { edited: true, lines: updated.split('\n').length };
   }
 
@@ -757,7 +818,7 @@
     };
   }
 
-  // ── P3：Pine 編輯器的「加到圖表／更新圖表」按鈕（loop back 用；只點這顆按鈕，不按 Ctrl+S、不存到雲端）──
+  // ── P3：Pine 編輯器的「加到圖表／更新圖表」按鈕（loop back 用；這個函式只點這顆按鈕，儲存另由 pine_save 處理）──
   // 不在 AI 工具清單內，只由側邊欄的自動檢查迴圈呼叫。
   const RE_ADD_TO_CHART =
     /(add to chart|update on chart|加到圖表|加入圖表|添加到圖表|添加至圖表|新增到圖表|新增至圖表|在圖表上更新|更新圖表|加到图表|加入图表|添加到图表|添加至图表|在图表上更新|更新图表)/i;
@@ -841,6 +902,280 @@
     window.__cp_pine_backups = stack;
     writeIntoEditor(ed, prev);
     return { restored: true, remainingBackups: stack.length };
+  }
+
+  // ── pine_save：自動檢查迴圈在「編譯無錯」的輪次把腳本存到 TradingView（不在 AI 工具清單內，只由側邊欄迴圈呼叫）──
+  // 這些 DOM 選擇器與文字都是依 TradingView 現行介面「推測」的，找不到時一律回傳 {saved:false, reason}，絕不丟錯。
+  const RE_SAVE_LABEL = /(\bsave\b|儲存|保存|存檔|存档)/i;
+  const RE_NOT_SAVE = /(save as|save a copy|copy|另存|儲存為|保存为|儲存副本|副本|version|版本|publish|發佈|发布|share|分享)/i;
+  const SAVE_BUTTON_SELECTORS = [
+    '[data-qa-id="save-script"]',
+    '[data-name="save-script"]',
+    '[data-qa-id*="save-script" i]',
+    '[data-name*="save-script" i]',
+  ];
+  // 名稱太籠統（圖表版面的儲存鈕也可能叫這個），只在 Pine 編輯器範圍內找
+  const SCOPED_SAVE_SELECTORS = '[data-qa-id="save"], [data-name="save"]';
+  const RE_LAYOUT_SAVE = /(layout|chart|版面|佈局|布局|圖表|图表)/i;
+  const RE_SAVE_CONFIRM = /^(save|ok|確定|确定|確認|确认|儲存|保存|存檔|存档|create|建立|創建|创建)$/i;
+  const RE_CANCEL = /(cancel|取消|close|關閉|关闭)/i;
+  // 整個值都符合預設名稱（可帶數字尾巴）才算「預設名稱」；"My script for gold" 之類使用者自取的名字不算
+  const RE_DEFAULT_NAME = /^(untitled|unnamed|無標題|无标题|未命名|my script|我的腳本|我的脚本|我的指標|我的指标|我的策略)(\s*\d+)?$/i; // 預設名稱才會被自動名稱覆蓋
+  const RE_SAVED_TOAST = /(script saved|saved|已儲存|已保存|儲存成功|保存成功)/i;
+  const SAVE_DIALOG_SELECTORS = '[role="dialog"], [data-name*="dialog" i], [class*="dialog" i]';
+  const SAVE_TOAST_SELECTORS = '[data-name="toast-container"], [class*="toast" i], [role="alert"]';
+  const SAVE_DIRTY_SELECTORS = '[class*="unsaved" i], [class*="dirty" i], [data-name*="unsaved" i]';
+
+  function saveButtonLabel(el) {
+    const cands = [el.getAttribute('aria-label'), el.getAttribute('title'), el.getAttribute('data-tooltip'), el.getAttribute('data-name'), itemText(el)];
+    for (const c of cands) {
+      const t = String(c || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length <= 40 && RE_SAVE_LABEL.test(t) && !RE_NOT_SAVE.test(t)) return t;
+    }
+    return '';
+  }
+
+  function findSaveButton() {
+    const usable = (el) => el && el.offsetParent !== null && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
+    // 1) 明確的 data-qa-id / data-name（仍需通過「不是另存／發佈」的檢查）
+    for (const sel of SAVE_BUTTON_SELECTORS) {
+      for (const el of document.querySelectorAll(sel)) {
+        const btn = el.closest('button, [role="button"]') || el;
+        if (usable(btn) && !RE_NOT_SAVE.test(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.getAttribute('data-name') || ''}`)) {
+          return { btn, label: saveButtonLabel(btn) || sel, via: 'button' };
+        }
+      }
+    }
+    // 2) 籠統的屬性，再來是 aria-label / title / 文字（英文、繁中、簡中），只在 Pine 編輯器範圍內找；圖表版面的儲存鈕不算
+    const isLayoutSave = (el) =>
+      Boolean(el.closest('[id*="header-toolbar" i], [class*="layout__area--top" i]')) ||
+      RE_LAYOUT_SAVE.test(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-tooltip') || ''} ${itemText(el)}`);
+    const scopes = addToChartScopes();
+    for (const scope of scopes) {
+      for (const el of scope.querySelectorAll(SCOPED_SAVE_SELECTORS)) {
+        const btn = el.closest('button, [role="button"]') || el;
+        if (!usable(btn) || isLayoutSave(btn) || RE_NOT_SAVE.test(`${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${itemText(btn)}`)) continue;
+        return { btn, label: saveButtonLabel(btn) || 'save', via: 'button' };
+      }
+    }
+    for (const scope of scopes) {
+      for (const el of scope.querySelectorAll('button, [role="button"]')) {
+        if (!usable(el) || isLayoutSave(el)) continue;
+        const label = saveButtonLabel(el);
+        if (label) return { btn: el, label, via: 'button' };
+      }
+    }
+    return null;
+  }
+
+  /** Pine 編輯器的儲存狀態：dirty = true（有未儲存標記）／false（有標題但沒有標記）／null（看不出來）＋標題文字 */
+  function pineSaveStatus() {
+    let title = null;
+    try { title = pineEditorState().script_name || null; } catch (_) {}
+    let marker = false;
+    for (const scope of addToChartScopes()) {
+      try { if (scope.querySelector(SAVE_DIRTY_SELECTORS)) { marker = true; break; } } catch (_) {}
+    }
+    if (!marker && title && /(\*|●|\(unsaved\)|未儲存|未保存)\s*$/i.test(title)) marker = true;
+    return { dirty: marker ? true : title ? false : null, title };
+  }
+
+  function savedToastText() {
+    let out = '';
+    try {
+      for (const el of document.querySelectorAll(SAVE_TOAST_SELECTORS)) {
+        if (el.offsetParent !== null) out += ` ${itemText(el)}`;
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /** 畫面上的「儲存／命名」對話框：可見、含文字輸入框、不是 Pine 編輯器本身 */
+  // PURE-HELPERS-BEGIN（不依賴 DOM 以外的東西；tests/ext/pine-loop.test.mjs 會單獨載入這一段測試）
+  const RE_SAVE_DIALOG_TEXT = /(save|script name|name your|儲存|保存|存檔|存档|名稱|名称|命名)/i;
+  const RE_FOREIGN_DIALOG_TEXT = /(alert|警報|警报|警示|提醒|watchlist|觀察清單|观察列表|template|範本|模板|layout|版面|佈局|布局|screener|篩選|筛选)/i;
+  /** 這段對話框文字像不像「儲存／命名腳本」對話框：要有儲存／名稱字樣，且不是警報、清單、模板、版面等其他對話框 */
+  function isSaveDialogText(text) {
+    const t = String(text || '');
+    return RE_SAVE_DIALOG_TEXT.test(t) && !RE_FOREIGN_DIALOG_TEXT.test(t);
+  }
+  /** 名稱輸入框現在的值能不能被自動名稱覆蓋：只有空白，或「整個值」就是預設名稱；其他任何值都不動 */
+  function shouldFillName(current, name) {
+    if (!String(name || '').trim()) return false;
+    const cur = String(current == null ? '' : current).trim();
+    return !cur || RE_DEFAULT_NAME.test(cur);
+  }
+  /** dlg 是不是（或在／包住）儲存前就已開著的對話框；pre 是 Set／陣列 */
+  function isPreexistingDialog(dlg, pre) {
+    for (const p of pre || []) {
+      if (p === dlg) return true;
+      try {
+        if ((p.contains && p.contains(dlg)) || (dlg.contains && dlg.contains(p))) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+  // PURE-HELPERS-END
+
+  /** 目前可見的對話框（含 Pine 編輯器以外的任何對話框）：儲存前先拍一張快照 */
+  function visibleDialogs() {
+    const out = [];
+    try {
+      for (const dlg of document.querySelectorAll(SAVE_DIALOG_SELECTORS)) {
+        if (dlg.offsetParent !== null) out.push(dlg);
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /** 對話框標題／標籤／輸入框屬性的文字（拿來判斷是不是儲存對話框） */
+  function saveDialogText(dlg, input) {
+    const bits = [];
+    try {
+      bits.push(dlg.getAttribute('aria-label') || '', dlg.getAttribute('data-name') || '', dlg.getAttribute('data-dialog-name') || '');
+      bits.push(input.getAttribute('aria-label') || '', input.getAttribute('placeholder') || '', input.getAttribute('name') || '');
+      bits.push(String(dlg.textContent || '').replace(/\s+/g, ' ').slice(0, 400));
+    } catch (_) {}
+    return bits.join(' ');
+  }
+
+  /**
+   * 儲存後才出現、且像儲存／命名腳本的對話框。pre = pineSave 在點儲存前拍下的可見對話框。
+   * 回傳 { dlg, input, qualifies:true }；出現了新的文字輸入對話框但不像儲存對話框 → { dlg, input, qualifies:false }
+   * （呼叫端不得填寫也不得點擊）；都沒有 → null。
+   */
+  function findSaveDialog(pre) {
+    let rejected = null;
+    for (const dlg of document.querySelectorAll(SAVE_DIALOG_SELECTORS)) {
+      if (dlg.offsetParent === null) continue;
+      try {
+        if (dlg.querySelector('.monaco-editor')) continue;
+        if (isPreexistingDialog(dlg, pre)) continue;
+        const input = Array.from(dlg.querySelectorAll('input')).find(
+          (i) => i.offsetParent !== null && (!i.getAttribute('type') || i.getAttribute('type') === 'text')
+        );
+        if (!input) continue;
+        if (isSaveDialogText(saveDialogText(dlg, input))) return { dlg, input, qualifies: true };
+        if (!rejected) rejected = { dlg, input, qualifies: false };
+      } catch (_) {}
+    }
+    return rejected;
+  }
+
+  function setNativeValue(input, value) {
+    const proto = Object.getPrototypeOf(input);
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+    if (desc && desc.set) desc.set.call(input, value);
+    else input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  /** 填名稱（輸入框是空的或預設「Untitled」才覆蓋；使用者自己取的名字不動）並按確認鈕 */
+  function confirmSaveDialog(found, name) {
+    const { dlg, input } = found;
+    const cur = String(input.value || '').trim();
+    if (shouldFillName(cur, name)) setNativeValue(input, name);
+    let btn = null;
+    for (const b of dlg.querySelectorAll('button, [role="button"]')) {
+      if (b.offsetParent === null || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+      const t = itemText(b) || b.getAttribute('aria-label') || '';
+      if (RE_CANCEL.test(t)) continue;
+      if (RE_SAVE_CONFIRM.test(t.trim()) || b.getAttribute('type') === 'submit' || /submit/i.test(b.getAttribute('data-name') || '')) {
+        btn = b;
+        break;
+      }
+    }
+    if (btn) {
+      btn.click();
+      return { clicked: true, label: itemText(btn) };
+    }
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      return { clicked: true, label: 'Enter' };
+    } catch (_) {
+      return { clicked: false, label: '' };
+    }
+  }
+
+  function sendCtrlS() {
+    const ed = pineEditor();
+    if (!ed) return false;
+    try { if (ed.focus) ed.focus(); } catch (_) {}
+    let target = null;
+    try {
+      const dom = ed.getDomNode && ed.getDomNode();
+      target = (dom && dom.querySelector('textarea')) || dom || null;
+    } catch (_) {}
+    if (!target) target = document.activeElement || document.body;
+    const init = { key: 's', code: 'KeyS', keyCode: 83, which: 83, ctrlKey: true, bubbles: true, cancelable: true };
+    target.dispatchEvent(new KeyboardEvent('keydown', init));
+    target.dispatchEvent(new KeyboardEvent('keyup', init));
+    return true;
+  }
+
+  /** 最多等 steps × 150ms：看對話框（填名＋確認）與「已儲存」的跡象；回傳 {saved, dialog, reason} */
+  async function waitSaveEvidence(before, name, state, steps) {
+    for (let i = 0; i < steps; i++) {
+      await sleep(150);
+      const dlg = findSaveDialog(state.preexisting);
+      if (dlg && !dlg.qualifies) {
+        // 儲存後冒出別的對話框（例如警報）：不填、不點，直接放棄
+        state.dialogSeen = true;
+        return { saved: false, rejected: true, reason: '儲存後出現的對話框看起來不是儲存／命名對話框，未填寫也未點擊（請使用者手動儲存）' };
+      }
+      if (dlg) {
+        state.dialogSeen = true;
+        if (!state.dialogHandled) {
+          const r = confirmSaveDialog(dlg, name);
+          state.dialogHandled = r.clicked;
+          if (!r.clicked) return { saved: false, reason: '出現儲存對話框但找不到確認按鈕' };
+        }
+        continue; // 對話框還在：繼續等它關閉
+      }
+      if (state.dialogHandled) return { saved: true, via: 'dialog' };
+      if (state.dialogSeen) continue;
+      const now = pineSaveStatus();
+      if (before.dirty === true && now.dirty === false) return { saved: true, via: 'marker' };
+      if (before.title && now.title && before.title !== now.title && now.dirty !== true) return { saved: true, via: 'title' };
+      if (RE_SAVED_TOAST.test(savedToastText()) && !RE_SAVED_TOAST.test(before.toast || '')) return { saved: true, via: 'toast' };
+    }
+    return { saved: false };
+  }
+
+  async function pineSave(p) {
+    const name = String((p && p.name) || '').trim().slice(0, 100);
+    const fail = (reason, via = '') => ({ saved: false, name, via, reason });
+    try {
+      const openRes = await ensurePineOpen(6000);
+      if (!openRes.opened) return fail('Pine 編輯器未開啟');
+      const edNow = pineEditor();
+      const blocked = autoSaveBlockReason(edNow && edNow.getValue ? edNow.getValue() : '');
+      if (blocked) return fail(blocked);
+      const before = { ...pineSaveStatus(), toast: savedToastText() };
+      const state = { dialogSeen: false, dialogHandled: false, preexisting: visibleDialogs() }; // 儲存前已開著的對話框一律不碰
+      const found = findSaveButton();
+      let via = '';
+      let r = { saved: false };
+      if (found) {
+        via = 'button';
+        found.btn.click();
+        r = await waitSaveEvidence(before, name, state, 13);
+      }
+      if (r.rejected) return fail(r.reason, via);
+      if (!r.saved && !state.dialogSeen) {
+        if (!sendCtrlS()) return fail(found ? '按下儲存鈕後沒有看到已儲存的跡象，且無法送出 Ctrl+S' : '找不到「儲存」按鈕，也無法送出 Ctrl+S（編輯器未就緒）', via);
+        via = found ? 'button+shortcut' : 'shortcut';
+        r = await waitSaveEvidence(before, name, state, found ? 13 : 26);
+      }
+      if (r.rejected) return fail(r.reason, via);
+      if (r.saved) trackSaved(edNow.getValue());
+      if (r.saved) return { saved: true, name: name || before.title || '', via: `${via}:${r.via}`, reason: '' };
+      if (state.dialogSeen) return fail('儲存對話框沒有關閉（可能名稱重複或需要手動確認）', via);
+      return fail('已送出儲存，但沒有看到已儲存的跡象（找不到未儲存標記變化或成功提示）', via);
+    } catch (e) {
+      return fail(`儲存時發生錯誤：${(e && e.message) || e}`);
+    }
   }
 
   /**
@@ -1147,6 +1482,28 @@
     return { symbol: chart.symbol() || p.symbol, settled: false };
   }
 
+  // PURE-TF-BEGIN（tests/ext/pine-loop.test.mjs 會單獨載入這一段；規則需與 pine-loop.js 的 normalizeTimeframe 一致）
+  /** 時框字串 → 可比較的正規形："1D"="D"、"1W"="W"、"4H"="240"、大小寫不拘；無法辨識 → ''（永遠不相等） */
+  function tfKey(raw) {
+    const s = String(raw == null ? '' : raw).trim().toUpperCase();
+    if (!s) return '';
+    let m = /^(\d{1,4})$/.exec(s);
+    if (m) return Number(m[1]) > 0 ? String(Number(m[1])) : '';
+    m = /^(\d{1,3})?([SDWM])$/.exec(s);
+    if (m) {
+      const n = m[1] === undefined ? 1 : Number(m[1]);
+      return n > 0 ? `${n}${m[2]}` : '';
+    }
+    m = /^(\d{1,2})H$/.exec(s);
+    if (m && Number(m[1]) > 0) return String(Number(m[1]) * 60);
+    return '';
+  }
+  function sameResolution(a, b) {
+    const x = tfKey(a);
+    return Boolean(x) && x === tfKey(b);
+  }
+  // PURE-TF-END
+
   async function setResolution(p) {
     const widget = getChartWidget();
     if (!widget) throw new Error('找不到作用中的圖表。');
@@ -1159,7 +1516,7 @@
       await sleep(120);
       waited += 120;
       try {
-        const resOk = String(widget.getResolution()) === target;
+        const resOk = sameResolution(widget.getResolution(), target);
         const barsOk = widget.model().mainSeries().bars().lastIndex() != null;
         if (resOk && barsOk) {
           await sleep(150);
@@ -2836,7 +3193,7 @@
       const ed = pineEditor();
       if (!ed) return false;
       backupPush();
-      return writeIntoEditor(ed, p.fullCode || '');
+      return writeIntoEditor(ed, p.fullCode || '', true);
     },
     applyEdits: (p) => {
       backupPush();
@@ -2851,6 +3208,7 @@
     pine_check: (p) => pineCheck(p),
     pine_restore_backup: () => pineRestoreBackup(),
     pine_add_to_chart: () => pineAddToChart(),
+    pine_save: (p) => pineSave(p),
   };
 
   window.addEventListener('message', async (event) => {

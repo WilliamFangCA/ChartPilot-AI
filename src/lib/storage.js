@@ -28,8 +28,8 @@ export const PROVIDER_PRESETS = {
     name: '自訂 API 端點 (OpenAI 相容)',
     protocol: 'openai',
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-6.2-astra',
-    suggestedModels: ['gpt-6.2-astra', 'gpt-6.2-sol', 'claude-opus-5-5', 'gemini-4-carbon', 'deepseek-v4-pro'],
+    defaultModel: 'gpt-6.3-astra',
+    suggestedModels: ['gpt-6.3-astra', 'gpt-6.2-sol', 'claude-opus-5-6', 'gemini-4-carbon', 'deepseek-v4-pro'],
     placeholderUrl: 'https://your-api-endpoint.com/v1',
     placeholderKey: 'sk-...',
     keyOptional: true,
@@ -40,8 +40,8 @@ export const PROVIDER_PRESETS = {
     name: 'OpenAI 官方',
     protocol: 'openai',
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-6.2-astra',
-    suggestedModels: ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'],
+    defaultModel: 'gpt-6.3-astra',
+    suggestedModels: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'],
     placeholderUrl: 'https://api.openai.com/v1',
     placeholderKey: 'sk-proj-...',
     keyOptional: false,
@@ -52,10 +52,10 @@ export const PROVIDER_PRESETS = {
     name: 'Anthropic Claude',
     protocol: 'anthropic',
     defaultBaseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-opus-5-5',
+    defaultModel: 'claude-opus-5-6',
     suggestedModels: [
-      'claude-opus-5-5',
-      'claude-sonnet-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
       'claude-haiku-5-5',
     ],
     placeholderUrl: 'https://api.anthropic.com/v1',
@@ -80,11 +80,11 @@ export const PROVIDER_PRESETS = {
     name: 'OpenRouter',
     protocol: 'openai',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'anthropic/claude-opus-5.5',
+    defaultModel: 'anthropic/claude-opus-5.6',
     suggestedModels: [
-      'anthropic/claude-opus-5.5',
-      'anthropic/claude-sonnet-5.5',
-      'openai/gpt-6.2-astra',
+      'anthropic/claude-opus-5.6',
+      'anthropic/claude-sonnet-5.6',
+      'openai/gpt-6.3-astra',
       'google/gemini-4-carbon',
       'deepseek/deepseek-v4.1-flash',
     ],
@@ -118,9 +118,9 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'orcarouter/auto',
     suggestedModels: [
       'orcarouter/auto',
-      'openai/gpt-6.2-astra',
+      'openai/gpt-6.3-astra',
       'openai/gpt-6.2-sol',
-      'anthropic/claude-opus-5.5',
+      'anthropic/claude-opus-5.6',
       'google/gemini-4-carbon',
       'deepseek/deepseek-v4.1-flash',
     ],
@@ -151,8 +151,8 @@ export const CLI_VENDORS = {
   claude: {
     label: 'Claude',
     cliBin: 'claude',
-    models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-    defaultModel: 'claude-opus-5-5',
+    models: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'],
+    defaultModel: 'claude-opus-5-6',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     defaultEffort: 'high',
     tos: '用自己的 Claude 訂閱，工具呼叫會耗用訂閱額度。',
@@ -163,8 +163,8 @@ export const CLI_VENDORS = {
   codex: {
     label: 'ChatGPT',
     cliBin: 'codex',
-    models: ['gpt-5.6-luna'],
-    defaultModel: 'gpt-5.6-luna',
+    models: ['gpt-6-luna', 'gpt-5.6-luna'],
+    defaultModel: 'gpt-6-luna',
     efforts: ['low', 'medium', 'high', 'xhigh'],
     defaultEffort: 'high',
     tos: '廠商對自動化使用訂閱的規定不明，請自行評估帳號風險。',
@@ -175,7 +175,7 @@ export const CLI_VENDORS = {
   agy: {
     label: 'Gemini（Antigravity）',
     cliBin: 'agy',
-    models: ['gemini-4-hydrogen'],
+    models: ['gemini-4-hydrogen', 'gemini-helium'],
     defaultModel: 'gemini-4-hydrogen',
     efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
     defaultEffort: 'high',
@@ -197,8 +197,7 @@ export function resolveCliVendorId(v) {
 
 /** 舊版存過的 Claude 別名 / 被拒的模型 → 現行可用模型（只在載入設定時遷移） */
 const CLI_LEGACY_MODELS = {
-  claude: { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5' },
-  codex: { 'gpt-6-luna': 'gpt-5.6-luna' },
+  claude: { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5' },
 };
 
 /** 該廠商的有效強度；無效或不在該廠商清單內的值一律回到 high（或該廠商預設） */
@@ -680,6 +679,7 @@ export async function getPreferences() {
     confirmDestructive: saved.confirmDestructive !== false,
     autoVerifyPine: saved.autoVerifyPine !== false,
     pineLoopBack: saved.pineLoopBack !== false,
+    pineAutoSave: saved.pineAutoSave === true, // 預設關閉：頁面上無法可靠分辨編輯器裡是哪支腳本，可能蓋掉別支
     defaultMode: saved.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize,
     uiFontSize,
@@ -698,6 +698,7 @@ export async function savePreferences(patch) {
     confirmDestructive: merged.confirmDestructive !== false,
     autoVerifyPine: merged.autoVerifyPine !== false,
     pineLoopBack: merged.pineLoopBack !== false,
+    pineAutoSave: merged.pineAutoSave === true,
     defaultMode: merged.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize: clampInt(merged.chatFontSize, 11, 22, 13),
     uiFontSize: clampInt(merged.uiFontSize, 10, 18, 12),
@@ -880,7 +881,7 @@ export async function deleteLocalDrawingsForSymbol(symbol) {
   await chrome.storage.local.set({ [STORAGE_KEYS.LOCAL_DRAWINGS]: map });
 }
 
-// ── Pine loop back：本機版本紀錄（cp_pine_versions，最多 50 筆，最舊的先丟；只存在本機，不寫回 TradingView 雲端）──
+// ── Pine loop back：本機版本紀錄（cp_pine_versions，最多 50 筆，最舊的先丟；版本紀錄只存在本機）──
 
 export async function getPineVersions() {
   const data = await chrome.storage.local.get(STORAGE_KEYS.PINE_VERSIONS);

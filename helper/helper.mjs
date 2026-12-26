@@ -10,6 +10,8 @@ import { Turn, validateStart, startTest, startVersion, startUpdate, sweepOld, tm
 import { makeError, clip } from './lib/vendors.mjs';
 import { handleLearn } from './lib/learn-store.mjs';
 import { startAccount } from './lib/account.mjs';
+import { startModels } from './lib/models.mjs';
+import { startPineGraph } from './lib/pine-graph.mjs';
 
 const helperPath = fileURLToPath(import.meta.url);
 const argv = process.argv.slice(2);
@@ -94,6 +96,16 @@ function runHost() {
         // Which Claude account is the CLI logged in to (email / org / plan only, never tokens). Replies once, like 'version'.
         if (active) return sendError(null, 'BAD_REQUEST', 'a turn is already running');
         track(startAccount(m, ctx));
+        return undefined;
+      case 'models':
+        // Which models does this CLI offer (no model call). Replies once, like 'version'.
+        if (active) return sendError(null, 'BAD_REQUEST', 'a turn is already running');
+        track(startModels(m, ctx));
+        return undefined;
+      case 'pineGraph':
+        // CodeGraph lookup in one Pine script (local index, no model call). Replies once, like 'version'.
+        if (active) return sendError(null, 'BAD_REQUEST', 'a turn is already running');
+        track(startPineGraph(m, ctx));
         return undefined;
       case 'update':
         // Whitelisted CLI update (fixed commands per vendor, see vendors.planUpdate). Only one job at a time.

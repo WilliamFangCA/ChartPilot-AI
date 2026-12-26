@@ -67,6 +67,17 @@ CLI 只能使用 `chartpilot` 這個 MCP 伺服器提供的工具；它嘗試使
 helper 只接受固定的三個檔名與 `status`／`append`／`read`／`write`／`open` 五種操作，路徑完全由 helper 決定（訊息中不能帶路徑），
 拒絕符號連結，單次寫入有大小上限，且不使用 shell 或網路。沒有 helper 時資料仍存在瀏覽器內，可用設定中的「匯出 JSON」備份。
 
+### 模型清單
+
+擴充功能會請 helper 詢問已登入的 CLI 有哪些模型（Claude 的初始化訊息、`codex app-server` 的 `model/list`、`agy models`）。只讀取清單，不會呼叫模型；最久等 30 秒。
+
+### Pine 腳本索引（CodeGraph）
+
+Pine 工作室修改長腳本時，helper 會用 [CodeGraph](https://github.com/colbymchenry/codegraph) 建立索引並查詢函式與呼叫關係。
+CodeGraph 不支援 Pine，所以 helper 先把腳本轉成行號相同的對照檔再執行 `codegraph init`；腳本改過後用 `codegraph sync` 更新。
+索引放在 `%LOCALAPPDATA%\ChartPilot\pine-graph`，每個腳本一個資料夾，可以整個刪除，下次會重建。不使用網路。
+找不到 `codegraph` 時此功能停用，AI 會照舊讀取整份腳本；也可用環境變數 `CHARTPILOT_CODEGRAPH` 指定位置。
+
 ## 出現「CLI 版本太舊」（CLI_OUTDATED）
 
 例：`Claude Code 2.1.201 does not support this model; version 2.1.280 or newer is required`。代表本機 CLI 太舊，不支援你選的模型。三種解法：
