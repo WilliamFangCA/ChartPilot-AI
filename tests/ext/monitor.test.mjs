@@ -468,3 +468,33 @@ test('buildTickPrompt / formatCountdown / classifyError / normalizeConfig', () =
   const c = M.normalizeConfig({ enabled: 'yes', value: -3, unit: 'zzz', gate: 'x', movePct: -1, mode: 'q' });
   assert.deepEqual(c, M.defaultConfig());
 });
+
+test('S7-B deps.paper: every tick reads bars and syncs before the gate, also when the gate skips', async () => {
+  const w = makeWorld();
+  const log = [];
+  const deps = {
+    ...w.depsFor('A'),
+    execOnChart: async (tool, params) => {
+      log.push(tool === 'get_ohlcv_bars' ? `bars:${params.count}` : tool);
+      if (tool === 'get_symbol_interval') return { status: 'ok', result: { symbol: 'BINANCE:BTCUSDT', interval: '60' } };
+      return { status: 'ok', result: { bars: w.bars } };
+    },
+    paper: {
+      getAccount: async () => ({ cursor: {} }),
+      sync: async ({ symbol, interval, bars }) => {
+        log.push('sync');
+        return { ok: true, newest: { symbol, interval, barTime: bars[bars.length - 1].time } };
+      },
+      turnContext: async () => assert.fail('paper auto is off'),
+    },
+  };
+  const m = M.createMonitor(deps);
+  await m.init();
+  await m.setConfig({ enabled: true, value: 10, unit: 'sec', gate: 'newBar' });
+  await w.advance(10_000);
+  assert.equal(w.runs.length, 1);
+  log.length = 0;
+  await w.advance(10_000);
+  assert.equal(w.runs.length, 1, 'same bar: gate skips the AI call');
+  assert.deepEqual(log, ['get_symbol_interval', 'bars:2', 'get_symbol_interval', 'sync']);
+});

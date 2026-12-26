@@ -59,6 +59,8 @@ CLI 只能使用 `chartpilot` 這個 MCP 伺服器提供的工具；它嘗試使
 
 圖片：每輪最多 20 張（總計 base64 不超過 48 MiB）。claude 以 `--input-format stream-json` 從 stdin 傳入（一行 user 訊息：文字區塊加每張圖一個 image 區塊）；codex 每張圖一個 `-i`；agy 不支援，會丟棄並回報 `imageDropped`。
 
+執行中補充指令（僅 claude、且該輪有工具）：stdin 保持開啟，`ready` 帶 `inject:true`。擴充功能送 `{type:'inject',turnId,id,text,images?}`，helper 把它寫成一行 user 訊息；CLI 在目前步驟完成後讀取並回放（`--replay-user-messages`），helper 回 `{type:'injected',turnId,id}`。若回答已在串流中，CLI 會接著回第二段答案。最多等回放 60 秒。codex、agy 不支援，訊息在本輪結束後送出。
+
 限制：每輪最多 3000 次工具呼叫、24 小時、單次工具 5 分鐘；按停止或關閉面板會終止整個 CLI 行程樹。
 
 ### 自我學習資料夾

@@ -10,6 +10,9 @@ import { beginLearningTurn } from './learning.js';
 import { frameInjected } from './inject-queue.js';
 
 const MAX_AGENT_ROUNDS = 8;
+// 圖表截圖工具：影像以 user 訊息的 images 送給模型（不放進工具結果文字），每回合限次
+const SCREENSHOT_TOOL = 'get_chart_screenshot';
+const MAX_SCREENSHOTS_PER_TURN = 2;
 
 /**
  * 模型某一輪沒有文字也沒有工具呼叫就結束時，依 stop reason 給使用者看得懂的說明，
@@ -99,6 +102,8 @@ export async function runAgentTurn({
   onToolEnd,
   onRequestConfirm,
   takeInjected,
+  liveInject,
+  paper, // 模擬交易回合情境 {tools, exec}（paper/tools.js 的 turnContext）；只有監控回合傳入
 }) {
   // 自我學習（僅 Copilot 模式；關閉或任何失敗時 learn 為 null，提示與工具清單與原本完全相同）
   let learn = null;
@@ -115,13 +120,25 @@ export async function runAgentTurn({
       ? buildPineSystemPrompt(chartContext)
       : buildCopilotSystemPrompt(learn ? { ...chartContext, lessonsBlock: learn.lessonsBlock } : chartContext);
 
-  const tools = mode === 'pine' ? PINE_TOOLS : learn ? [...COPILOT_TOOLS, ...learn.tools] : COPILOT_TOOLS;
-  const executeTool = createTurnToolExecutor({
+  const baseTools = mode === 'pine' ? PINE_TOOLS : learn ? [...COPILOT_TOOLS, ...learn.tools] : COPILOT_TOOLS;
+  const paperTurn = mode !== 'pine' && paper ? paper : null;
+  const tools = paperTurn ? [...baseTools, ...paperTurn.tools] : baseTools;
+  // 另一個模式才有的工具：模型自己叫出名稱也不執行（例如圖表模式改指標參數）
+  const offered = new Set(tools.map((t) => t.name));
+  const notOffered = new Set([...COPILOT_TOOLS, ...PINE_TOOLS].map((t) => t.name).filter((n) => !offered.has(n)));
+  const runTool = createTurnToolExecutor({
     execOnChart,
     confirmDestructive,
     onRequestConfirm,
     learning: learn,
+    paper: paperTurn,
+    signal,
   });
+
+  const executeTool = async (name, args) =>
+    notOffered.has(name)
+      ? { status: 'error', result: { error: `目前模式沒有提供 ${name}。` } }
+      : runTool(name, args);
 
   // 複製工作對話歷史，保留最近 24 輪避免超出視窗
   const workingHistory = [...conversationHistory.slice(-24)];
@@ -139,7 +156,8 @@ export async function runAgentTurn({
       endpoint,
       systemPrompt,
       history: workingHistory,
-      tools,
+      // CLI 的工具結果只能回傳文字，模型看不到影像，所以不提供截圖工具
+      tools: tools.filter((t) => t.name !== SCREENSHOT_TOOL),
       signal,
       executeTool,
       getLabel: getToolLabel,
@@ -148,9 +166,10 @@ export async function runAgentTurn({
       onTextDelta,
       onToolStart,
       onToolEnd,
-      // 不在 CLI 路徑插入：夾在工具回傳裡的補充指令會被 Claude 當成提示注入而忽略。
-      // 佇列保留到本輪結束，由側邊欄當作下一則訊息送出。
+      // 不把補充指令夾在工具回傳裡（Claude 會當成提示注入而忽略）：
+      // 由 liveInject 當成使用者訊息寫進 CLI 的 stdin；不支援時留到本輪結束由側邊欄送出。
       takeInjected: undefined,
+      liveInject,
     });
     accumulatedText = r.text || '';
     accumulatedThinking = r.thinking || '';
@@ -167,6 +186,7 @@ export async function runAgentTurn({
   const MAX_TOOL_ROUNDS = 60;
   // 以下為原本的 API 金鑰供應商迴圈（內容未改動、為保持 diff 最小而不重新縮排）。
   if (!isCli) {
+  let screenshotCalls = 0;
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const roundTag = `（第 ${round + 1}/${MAX_TOOL_ROUNDS} 輪）`;
@@ -235,13 +255,17 @@ export async function runAgentTurn({
 
     onPhase?.(`操作圖表與讀取數據${roundTag}`);
     const toolResults = [];
+    const images = [];
 
     for (const tc of toolCalls) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const label = getToolLabel(tc.name);
       onToolStart?.({ id: tc.id, name: tc.name, label, args: tc.args });
 
-      const execOut = await executeTool(tc.name, tc.args || {});
+      const overLimit = tc.name === SCREENSHOT_TOOL && ++screenshotCalls > MAX_SCREENSHOTS_PER_TURN;
+      const execOut = overLimit
+        ? { status: 'error', result: { error: `本回合截圖已達 ${MAX_SCREENSHOTS_PER_TURN} 次上限，請依現有的截圖與數據作答。` } }
+        : await executeTool(tc.name, tc.args || {});
       const status = execOut?.status === 'error' ? 'error' : 'ok';
 
       onToolEnd?.({
@@ -257,12 +281,17 @@ export async function runAgentTurn({
         name: tc.name,
         result: execOut?.result ?? { ok: status === 'ok' },
       });
+      if (execOut?.image) images.push(execOut.image);
     }
 
     workingHistory.push({
       role: 'tool_results',
       results: toolResults,
     });
+    // 放在整批 tool_results 之後，避免插在同一輪的工具回覆中間
+    if (images.length > 0) {
+      workingHistory.push({ role: 'user', text: '[圖表截圖]', images });
+    }
 
     onPhase?.(`AI 根據工具結果思考下一步${roundTag}`);
   }

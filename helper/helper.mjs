@@ -121,6 +121,9 @@ function runHost() {
       }
       case 'toolResult':
         return active?.toolResult(m);
+      case 'inject': // only a running turn takes it; anything else is ignored (no error: it would end the panel's turn)
+        if (active && m.turnId === active.turnId) active.inject?.(m);
+        return undefined;
       case 'cancel':
         if (active && (!m.turnId || m.turnId === active.turnId)) active.cancel();
         return undefined;
@@ -134,6 +137,7 @@ function runHost() {
       turnId: turn.turnId,
       promise: turn.run(),
       toolResult: (m) => turn.toolResult(m),
+      inject: (m) => turn.inject(m),
       cancel: () => turn.cancel(),
       abort: () => turn.abort(),
     };

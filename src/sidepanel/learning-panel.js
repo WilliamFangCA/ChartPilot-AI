@@ -36,7 +36,7 @@ export function folderButtonState(status) {
 }
 
 const STATUS_ZH = { hit: '命中', miss: '失誤', expired: '到期未達', no_fill: '未成交', unscorable: '無法評分', open: '待評分' };
-const SOURCE_ZH = { rule: '規則', llm: 'AI', user: '手動' };
+const SOURCE_ZH = { rule: '規則', llm: 'AI', user: '手動', paper: '模擬交易' };
 
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);

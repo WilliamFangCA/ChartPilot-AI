@@ -20,7 +20,13 @@ import {
   MAX_FILE_CHARS,
   MAX_TOTAL_FILE_CHARS,
 } from '../lib/msg-files.js';
-import { createInjectQueue, combineItems, mergeInjectedIntoHistory, appendInjectedText } from '../lib/inject-queue.js';
+import {
+  createInjectQueue,
+  createLiveInject,
+  injectChipLabel,
+  combineItems,
+  mergeInjectedIntoHistory,
+} from '../lib/inject-queue.js';
 import {
   PROVIDER_PRESETS,
   CLI_VENDORS,
@@ -81,6 +87,10 @@ import {
 import { buildTranscriptToPinePrompt } from '../lib/prompts.js';
 import { renderMarkdown, escapeHtml } from '../lib/markdown.js';
 import { initLearningPanel } from './learning-panel.js';
+import { createPaperRuntime } from '../lib/paper/tools.js';
+import { initPaperPanel } from './paper-panel.js';
+import { mountTunePanel } from './tune-panel.js';
+import { isTuneRunning } from '../lib/tune/runner.js';
 import { getUpdateStatus } from '../lib/update-check.js';
 import {
   buildAnalysisExport,
@@ -156,6 +166,7 @@ let sessionId = createId();
 let sessionLastSymbol = '';
 let uiMessages = []; // [{ id, role: 'user'|'ai', text, images?, pasted?, streaming?, phase?, thinking?, tools?, showDetails?, elapsedMs?, failed? }]
 let llmHistory = []; // 傳給 LLM 的標準對話歷史
+let tunePanel = null; // Pine 模式的自動調參面板
 let isGenerating = false;
 let activeAbortController = null;
 // P4：Pine loop back 自動檢查迴圈狀態（見 src/lib/pine-loop.js）
@@ -166,6 +177,7 @@ let pineLoopLastResult = ''; // 最近一次迴圈結果（顯示在開關旁）
 let pineVersionsCache = [];
 // 執行中送出的訊息：下一個工具邊界插入；沒插入的在回合結束後自動送出（停止／錯誤時退回輸入框）
 const injectQueue = createInjectQueue();
+let liveInject = null; // 目前 CLI 回合的即時插入通道（API 模式為 null）
 
 let chartState = { connected: false, symbol: '', interval: '', charts: [], activeIndex: 0 };
 let attachedImages = []; // 待送出的附圖（最多 MAX_IMAGES_PER_MESSAGE 張）
@@ -585,22 +597,26 @@ function applyProfileToUi() {
 }
 
 // ── 2. 圖表連線與指令橋接 ────────────────────────────────────
-async function execOnChart(tool, params = {}) {
+/** tabId：指定圖表分頁（自動調參用）；不給就用目前的 TradingView 分頁 */
+async function execOnChart(tool, params = {}, { tabId } = {}) {
   try {
     const res = await chrome.runtime.sendMessage({
       type: 'PANEL_EXEC',
       tool,
       params,
+      ...(tabId != null && { tabId }),
     });
     if (!res || res.ok === false) {
       return {
         status: 'error',
+        ...(res?.tabGone && { tabGone: true }),
         result: {
           error: res?.result?.error || res?.error || '無法連線至 TradingView 圖表。',
         },
       };
     }
-    return { status: res.status || 'ok', result: res.result };
+    // image：截圖等附帶影像要一起帶回，executor 才放得進 execOut.image
+    return { status: res.status || 'ok', result: res.result, ...(res.image ? { image: res.image } : {}), ...(res.tabId != null && { tabId: res.tabId }) };
   } catch (err) {
     return { status: 'error', result: { error: err?.message || String(err) } };
   }
@@ -2029,6 +2045,7 @@ function renderWelcomeAndMode() {
   el.transcriptBtn.hidden = !isPine;
   // P5：Pine 模式一律顯示自動檢查迴圈開關；離開 Pine 模式就停止進行中的迴圈
   if (el.pineLoopBar) el.pineLoopBar.hidden = !isPine;
+  void tunePanel?.setMode(activeMode);
   if (!isPine && pineLoop) endPineLoop('mode-changed');
   if (!isPine && transcriptMode) {
     setTranscriptMode(false);
@@ -2371,15 +2388,7 @@ function renderMessages() {
                 : ''
             }
             ${m.text ? `<div class="cp-msg-user-bubble">${escapeHtml(m.text)}</div>` : ''}
-            ${
-              m.injectState
-                ? `<div class="cp-msg-inject-bar"><span class="cp-inject-chip ${m.injectState === 'pending' ? 'pending' : 'injected'}">${m.injectState === 'pending' ? '等待插入' : '已插入'}</span>${
-                    m.injectState === 'pending'
-                      ? `<button type="button" class="cp-inject-rm" data-inject-rm="${escapeHtml(m.injectId)}" title="移除這則補充指令" aria-label="移除這則補充指令">✕</button>`
-                      : ''
-                  }</div>`
-                : ''
-            }
+            ${m.injectState ? injectBarHtml(m) : ''}
           </article>
         `;
       }
@@ -2456,7 +2465,9 @@ function renderMessages() {
             m.settingsHint ? `<div><button type="button" class="cp-link-btn" data-open-settings="1">開啟設定</button></div>` : ''
           }</div>`
         : m.text
-          ? `<div class="cp-ai-body">${renderMarkdown(m.text)}</div>`
+          ? `<div class="cp-ai-body">${renderMarkdown(m.text)}</div>${
+              m.settingsHint ? `<div><button type="button" class="cp-link-btn" data-open-settings="1">開啟設定</button></div>` : ''
+            }`
           : '';
 
       const aiCopyHtml = !m.streaming && m.text && m.text.trim()
@@ -2585,7 +2596,20 @@ async function persistCurrentSession() {
 }
 
 // ── 執行中補充指令（插入佇列）──────────────────────────────
-/** 執行中按送出：把輸入框內容排入插入佇列，立刻顯示為使用者訊息（狀態「等待插入」） */
+/** 補充指令訊息下方的狀態列；已送給 CLI 的不能收回，所以沒有 ✕ */
+function injectBarHtml(m) {
+  if (m.injectState !== 'pending') {
+    return '<div class="cp-msg-inject-bar"><span class="cp-inject-chip injected">已插入</span></div>';
+  }
+  const sent = injectQueue.list().some((it) => it.id === m.injectId && it.sent);
+  const remove = sent
+    ? ''
+    : `<button type="button" class="cp-inject-rm" data-inject-rm="${escapeHtml(m.injectId)}" title="移除這則補充指令" aria-label="移除這則補充指令">✕</button>`;
+  const label = injectChipLabel({ sent, deferred: liveInject?.deferred });
+  return `<div class="cp-msg-inject-bar"><span class="cp-inject-chip pending">${label}</span>${remove}</div>`;
+}
+
+/** 執行中按送出：把輸入框內容排入插入佇列，立刻顯示為使用者訊息；CLI 回合會立刻送出 */
 function queueInjectFromComposer() {
   if (!isGenerating) return;
   if (attachedText) {
@@ -2618,6 +2642,7 @@ function queueInjectFromComposer() {
     injectId: item.id,
     injectState: 'pending',
   });
+  liveInject?.flush();
   renderMessages();
   scrollToBottom(true);
 }
@@ -2629,7 +2654,7 @@ function removePendingInject(itemId) {
   renderMessages();
 }
 
-/** 已在工具邊界插入：狀態改為「已插入」，並把訊息移到本輪 AI 回覆之前（存檔順序：提問 → 補充 → 回覆） */
+/** AI 已讀到（工具邊界插入或 CLI 確認）：狀態改為「已插入」，並把訊息移到本輪 AI 回覆之前（存檔順序：提問 → 補充 → 回覆） */
 function markInjectedBubbles(items, aiMsg) {
   for (const it of items) {
     const idx = uiMessages.findIndex((m) => m.injectId === it.id);
@@ -2671,10 +2696,18 @@ function restorePendingInjects() {
   restoreInjectItemsToComposer(injectQueue.takeRest());
 }
 
+/** 圖表正被市場監控或自動調參使用時的提示；可以用就回傳 '' */
+function chartHeldNotice() {
+  if (monitor?.isBusy()) return '市場監控正在更新圖表，請等它完成（約數十秒）再試，或先到「市場監控」停止。';
+  if (isTuneRunning()) return '自動調參正在使用圖表，請等它完成，或先按「停止」。';
+  return '';
+}
+
 async function sendUserMessage(overrideText = null, options = {}) {
   if (isGenerating) return;
-  if (monitor?.isBusy()) {
-    showComposerAlert('市場監控正在更新圖表，請等它完成（約數十秒）再送出，或先到「市場監控」關閉。');
+  const held = chartHeldNotice();
+  if (held) {
+    showComposerAlert(held);
     return;
   }
   showComposerAlert('');
@@ -2786,8 +2819,24 @@ async function sendUserMessage(overrideText = null, options = {}) {
   if (isAutoLoop && pineLoop) pineLoop.pendingAuto = false; // 自動回合確實開始了
   const startedAt = Date.now();
   activeAbortController = new AbortController();
-  const injectedTexts = []; // 本輪在工具邊界插入的補充指令（回合結束後寫回 llmHistory）
+  const injectedTexts = []; // 本輪中途插入的補充指令（回合結束後寫回 llmHistory）
+  const injectedImages = [];
   let turnOutcome = 'ok';
+  // CLI 模式：補充指令立刻送給執行中的 CLI；codex／agy 不支援，等本輪結束
+  liveInject =
+    endpoint.protocol === 'cli'
+      ? createLiveInject({
+          queue: injectQueue,
+          supported: !['codex', 'agy'].includes(endpoint.cliVendor),
+          onChange: () => renderMessages(),
+          onInjected: (item) => {
+            injectedTexts.push(item.text || '請分析附加內容');
+            injectedImages.push(...item.images);
+            markInjectedBubbles([item], aiMsg);
+            renderMessages();
+          },
+        })
+      : null;
   updateSendButtonState();
   renderMessages();
   scrollToBottom(true);
@@ -2851,6 +2900,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
         renderMessages();
       },
       onRequestConfirm: askUserDestructiveConfirm,
+      liveInject,
       // 工具邊界：取出等待中的純文字補充指令（帶圖片的留到本輪結束後送出）
       takeInjected: () => {
         const items = injectQueue.drainText();
@@ -2880,6 +2930,8 @@ async function sendUserMessage(overrideText = null, options = {}) {
     llmHistory.push({ role: 'assistant', text: out.text || aiMsg.text });
   } catch (err) {
     turnOutcome = err?.name === 'AbortError' ? 'abort' : 'error';
+    // 中途送過補充時，前一段回答可能已經完成：之後出錯也要保留
+    const answered = liveInject?.used || injectedTexts.length ? aiMsg.text.trim() : '';
     aiMsg.streaming = false;
     aiMsg.elapsedMs = Date.now() - startedAt;
     if (err?.name === 'AbortError') {
@@ -2908,6 +2960,14 @@ async function sendUserMessage(overrideText = null, options = {}) {
       } else {
         aiMsg.text = err?.message || String(err);
       }
+      if (answered) {
+        aiMsg.failed = false;
+        aiMsg.text = `${answered}\n\n---\n\n⚠️ 後續回覆失敗：${aiMsg.text}`;
+        // 提問已因安全機制移出歷史時，不能只留下回覆
+        const keep = llmHistory.includes(userHistEntry);
+        if (keep) llmHistory.push({ role: 'assistant', text: answered });
+        aiMsg.historyText = keep ? answered : ''; // 重建歷史時用：不含錯誤訊息
+      }
     }
   } finally {
     // 停止時若 runAgentTurn 正常返回（例如 Pine 自動驗證中途被停止）也視為中止，避免把佇列自動送出
@@ -2915,8 +2975,9 @@ async function sendUserMessage(overrideText = null, options = {}) {
     isGenerating = false;
     activeAbortController = null;
     // 已插入的補充指令接在本輪提問之後寫回歷史（user → assistant 仍交錯，順序：提問、補充、回覆）
-    if (injectedTexts.length) llmHistory = mergeInjectedIntoHistory(llmHistory, userHistEntry, injectedTexts);
-    // 尚未插入的：正常結束 → 合併成下一則訊息自動送出；停止或錯誤 → 退回輸入框
+    if (injectedTexts.length) llmHistory = mergeInjectedIntoHistory(llmHistory, userHistEntry, injectedTexts, injectedImages);
+    liveInject = null;
+    // 尚未插入（含已送出但未確認）的：正常結束 → 合併成下一則訊息自動送出；停止或錯誤 → 退回輸入框
     const restItems = injectQueue.takeRest();
     if (turnOutcome === 'ok') dropPendingBubbles(restItems);
     else restoreInjectItemsToComposer(restItems);
@@ -3323,6 +3384,7 @@ async function sendQueuedFollowUp(items) {
   if (
     isGenerating ||
     monitor?.isBusy() ||
+    isTuneRunning() ||
     !isEndpointConfigured(getActiveEndpoint(apiConfig)) ||
     totalImageBase64Bytes(images) > MAX_TOTAL_IMAGE_BYTES
   ) {
@@ -3350,6 +3412,12 @@ function stopGeneration() {
 
 async function regenerateFromUserMessage(msgId) {
   if (isGenerating) return;
+  // 要在截斷對話之前擋下，否則舊回覆沒了、新的也送不出去
+  const held = chartHeldNotice();
+  if (held) {
+    showComposerAlert(held);
+    return;
+  }
   restorePendingInjects();
   const idx = uiMessages.findIndex((m) => m.id === msgId && m.role === 'user');
   if (idx < 0) return;
@@ -3369,24 +3437,26 @@ async function regenerateFromUserMessage(msgId) {
       // 執行中插入的補充指令：接回前一則提問（與當時送出的歷史一致，不產生連續兩則 user）
       const prevUser = llmHistory[llmHistory.length - 1];
       if (prevUser?.role === 'user') {
-        llmHistory[llmHistory.length - 1] = { ...prevUser, text: appendInjectedText(prevUser.text, m.text) };
+        llmHistory = mergeInjectedIntoHistory(llmHistory, prevUser, m.text, msgImages(m));
       }
       continue;
     }
     if (m.role === 'user' && m.injectState === 'pending') continue;
     if (m.role === 'user') {
       // 被安全機制擋下的提問不放回歷史（否則之後每一輪都會再被擋）
-      if (priorMsgs[k + 1]?.errCode === 'SAFEGUARD_FLAGGED') continue;
+      // 提問與回覆之間可能夾著中途補充的訊息
+      const reply = priorMsgs.slice(k + 1).find((x) => x.role === 'ai' || !x.injectState);
+      if (reply?.errCode === 'SAFEGUARD_FLAGGED') continue;
       llmHistory.push({
         role: 'user',
         // 自動檢查回合（P4）顯示的是標籤，送給模型的完整提示存在 llmText
         text: m.llmText || buildFilesPrompt(m.files, m.text || ''),
         images: msgImages(m).length ? msgImages(m) : undefined,
       });
-    } else if (m.role === 'ai' && !m.failed && m.text) {
+    } else if (m.role === 'ai' && !m.failed && (m.historyText ?? m.text)) {
       llmHistory.push({
         role: 'assistant',
-        text: m.text,
+        text: m.historyText ?? m.text,
       });
     }
   }
@@ -3476,8 +3546,9 @@ function fillTemplateIntoInput(tpl) {
 
 async function executeTemplate(tpl) {
   if (isGenerating) return;
-  if (monitor?.isBusy()) {
-    showComposerAlert('市場監控正在更新圖表，請等它完成（約數十秒）再執行，或先到「市場監控」關閉。');
+  const held = chartHeldNotice();
+  if (held) {
+    showComposerAlert(held);
     return;
   }
   el.tplEditor.hidden = true;
@@ -3895,6 +3966,8 @@ async function renderHistoryList() {
       <div class="cp-drawer-item-body">${s.mode === 'pine' ? 'Pine 工作室' : '圖表 Copilot'}${symMeta} · ${escapeHtml(dateStr)}</div>
     `;
     item.querySelector(`[data-load-ses="${s.id}"]`).addEventListener('click', async () => {
+      // 開啟舊對話會切換商品，調參途中不可以
+      if (isTuneRunning()) return showDrawToast(chartHeldNotice(), 'warn');
       if (pineLoop) endPineLoop('stopped');
       if (isGenerating) stopGeneration();
       restorePendingInjects();
@@ -4454,6 +4527,7 @@ function bindEvents() {
       b.addEventListener('click', async () => {
         const idx = Number(b.dataset.paneIdx);
         el.chartMenu.hidden = true;
+        if (isTuneRunning()) return showDrawToast(chartHeldNotice(), 'warn');
         await execOnChart('set_active_chart', { index: idx });
         await refreshChartContext();
       });
@@ -4764,6 +4838,8 @@ const mon = {
 };
 let monitor = null;
 let monitorDismissedErrAt = 0;
+// 模擬帳戶（不是真實下單）：整頁只有一個，市場監控與「模擬交易」分頁共用；一般對話不給
+const paperRuntime = createPaperRuntime();
 
 function monitorErrorText(err, endpoint) {
   if (endpoint?.protocol === 'cli' && err?.code) {
@@ -4885,7 +4961,7 @@ async function initMonitor() {
     storage: chrome.storage.local,
     getEndpoint: () => getActiveEndpoint(apiConfig),
     isEndpointConfigured,
-    isUserBusy: () => isGenerating,
+    isUserBusy: () => isGenerating || isTuneRunning(),
     getChart: () => chartState,
     execOnChart,
     runAgentTurn,
@@ -4894,6 +4970,7 @@ async function initMonitor() {
     resolvePrompt: resolveMonitorPrompt,
     errorText: monitorErrorText,
     createId,
+    paper: paperRuntime,
   });
   monitor.subscribe(renderMonitorStatus);
 
@@ -5006,6 +5083,26 @@ async function init() {
     initLearningPanel({ execOnChart }); // 設定視窗的「自我學習」分頁（失敗不影響主流程）
   } catch (err) {
     console.warn('learning panel init failed', err);
+  }
+  try {
+    initPaperPanel({ runtime: paperRuntime, monitor, execOnChart }); // 「模擬交易」分頁（失敗不影響主流程）
+  } catch (err) {
+    console.warn('paper panel init failed', err);
+  }
+  try {
+    const host = document.getElementById('cp-tune-host');
+    tunePanel = mountTunePanel(host, {
+      execOnChart,
+      getEndpoint: () => {
+        const ep = getActiveEndpoint(apiConfig);
+        return isEndpointConfigured(ep) ? ep : null;
+      },
+      isBusy: () => isGenerating || !!pineLoop || !!monitor?.isBusy(),
+    });
+    host.hidden = false; // 面板自己依模式顯示；未還原的備份在任何模式都要看得到
+    void tunePanel.setMode(activeMode);
+  } catch (err) {
+    console.warn('tune panel init failed', err);
   }
   setInterval(() => {
     if (document.visibilityState === 'visible') {

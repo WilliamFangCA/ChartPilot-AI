@@ -1340,7 +1340,25 @@
     return { bars: out, count: out.length };
   }
 
+  /**
+   * 模擬帳戶入帳用的讀取。剛換商品時圖表已回報新商品，K 線卻還是舊的（實測約 0.2 秒，期間 isLoading 為 true），
+   * 所以載入中一律不讀；商品、時框與 K 線在同一刻取得。不更新 AI 讀過的 K 棒範圍。
+   */
+  async function getSyncBars(p) {
+    for (let waited = 0; waited < 8000; waited += 200) {
+      try {
+        const ms = getChartWidget().model().mainSeries();
+        if (ms.isLoading?.() !== true && ms.bars().lastIndex() != null) {
+          return { ...readOhlcvBarsSync(p), ...getSymbolInterval() };
+        }
+      } catch (_) {}
+      await sleep(200);
+    }
+    throw new Error('圖表 K 線仍在載入，這次不入帳。');
+  }
+
   async function getOhlcvBars(p) {
+    if (p?.for_sync === true) return getSyncBars(p);
     let waited = 0;
     while (waited < 8000) {
       try {
@@ -3070,12 +3088,22 @@
     };
   }
 
-  async function takeScreenshot() {
+  /** max_edge：長邊超過時等比縮小（只縮不放大）；沒給就原尺寸 */
+  async function takeScreenshot(p = {}) {
     const api = tvApi();
     if (typeof api.takeClientScreenshot === 'function') {
       const canvas = await api.takeClientScreenshot({ legendMode: 'compact' });
       if (canvas) {
-        return { image: canvas.toDataURL('image/jpeg', 0.86), width: canvas.width, height: canvas.height };
+        const maxEdge = Number(p.max_edge);
+        let out = canvas;
+        const edge = Math.max(canvas.width, canvas.height);
+        if (maxEdge > 0 && edge > maxEdge) {
+          out = document.createElement('canvas');
+          out.width = Math.max(1, Math.round((canvas.width * maxEdge) / edge));
+          out.height = Math.max(1, Math.round((canvas.height * maxEdge) / edge));
+          out.getContext('2d').drawImage(canvas, 0, 0, out.width, out.height);
+        }
+        return { image: out.toDataURL('image/jpeg', 0.86), width: out.width, height: out.height };
       }
     }
     throw new Error('Client screenshot unavailable');
@@ -3151,6 +3179,388 @@
     };
   }
 
+  // ── 4b. 指標歷史數值、參數讀寫、策略交易紀錄 ─────────────────────────────
+  const STUDY_HISTORY_MAX_CHARS = 6000;
+  const STUDY_LOAD_WAIT_MS = 5000; // 讀歷史時等指標載入的上限
+  const STUDY_READY_WAIT_MS = 15000; // 改參數後等重算的上限
+  const STUDY_SETTLE_MS = 4000; // 沒看到載入中、數值也沒變時，至少等這麼久才視為完成
+  const STUDY_LOADING_MSG = '指標仍在載入中或尚無資料（TradingView 可能暫時停滯），請稍後再試。';
+  // 腳本原始碼／內部識別用的參數，不列出也不可改
+  const CODE_INPUT_IDS = new Set(['text', 'pineId', 'pineVersion', 'pineFeatures', 'first_visible_bar_time', 'last_visible_bar_time']);
+  // 只有顏色或圖形記號、不是數值的 plot
+  const NON_VALUE_PLOT_RE = /colorer|^shapes$|^chars$|^arrows$|^alertcondition$|offset/i;
+
+  function requireChart() {
+    const chart = getActiveChart();
+    if (!chart) throw new Error('找不到作用中的圖表。');
+    return chart;
+  }
+
+  function findStudy(chart, studyId) {
+    const list = chart.getAllStudies() || [];
+    const given = studyId !== undefined && studyId !== null && studyId !== '';
+    const hit = given ? list.find((s) => String(s.id) === String(studyId)) : null;
+    if (!hit) {
+      const names = list.map((s) => `${s.id}（${s.name}）`).join('、') || '（圖表上沒有指標）';
+      throw new Error(`${given ? `找不到指標 id "${studyId}"` : '必須指定 study_id'}。圖表上的指標：${names}`);
+    }
+    return hit;
+  }
+
+  function studyLoading(sb) {
+    for (const target of [sb?._study, sb]) {
+      try {
+        if (typeof target?.isLoading === 'function') return !!target.isLoading();
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function studyLastIndex(sb) {
+    try {
+      return sb?._study?.data?.()?.lastIndex?.() ?? null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function studyInputValues(sb) {
+    return new Map((sb.getInputValues?.() || []).map((v) => [v.id, v.value]));
+  }
+
+  function isUserInput(d) {
+    return !!d && !!d.id && !d.isHidden && !d.groupId && !CODE_INPUT_IDS.has(d.id);
+  }
+
+  function readStudyInputs(sb, meta) {
+    const values = studyInputValues(sb);
+    return (meta?.inputs || []).filter(isUserInput).map((d) =>
+      pruneUndefined({
+        id: d.id,
+        name: d.name,
+        type: d.type,
+        value: values.get(d.id),
+        defval: d.defval,
+        min: d.min,
+        max: d.max,
+        step: d.step,
+        options: d.options,
+      })
+    );
+  }
+
+  async function getStudyHistory(p) {
+    const chart = requireChart();
+    const count = Math.min(Math.max(Math.trunc(Number(p.count)) || 100, 1), 500);
+    const wanted = [].concat(p.plots || []).map(String);
+    // max_chars 只給擴充功能內部呼叫用；AI 的工具呼叫會先被 tools.js 濾掉
+    const maxChars = Number(p.max_chars) > 0 ? Number(p.max_chars) : STUDY_HISTORY_MAX_CHARS;
+    const given = p.study_id !== undefined && p.study_id !== null && p.study_id !== '';
+    const list = given ? [findStudy(chart, p.study_id)] : chart.getAllStudies() || [];
+    const entries = list.map((s) => {
+      let sb = null;
+      try { sb = chart.getStudyById(s.id); } catch (_) {}
+      return { s, sb };
+    });
+
+    const t0 = Date.now();
+    const pending = () => entries.some((e) => e.sb && studyLastIndex(e.sb) == null && studyLoading(e.sb) !== false);
+    while (pending() && Date.now() - t0 < STUDY_LOAD_WAIT_MS) await sleep(200);
+
+    const titles = [];
+    let matched = 0;
+    const studies = entries.map(({ s, sb }) => {
+      const out = { id: String(s.id), name: s.name, inputs: [], plots: [], rows: [], truncated: false };
+      try {
+        const meta = sb._study.metaInfo();
+        out.inputs = readStudyInputs(sb, meta).map(({ id, name, value }) => ({
+          id,
+          name,
+          value: typeof value === 'string' && value.length > 60 ? `${value.slice(0, 60)}…` : value,
+        }));
+        const cols = [];
+        (meta.plots || []).forEach((plot, k) => {
+          if (NON_VALUE_PLOT_RE.test(String(plot.type || ''))) return;
+          const title = meta.styles?.[plot.id]?.title || plot.id;
+          titles.push(title);
+          if (wanted.length && !wanted.includes(plot.id) && !wanted.includes(title)) return;
+          let offset = 0;
+          try { offset = Number(sb._study.offset?.(plot.id)) || 0; } catch (_) {}
+          cols.push({ id: plot.id, title, offset, at: k + 1 }); // valueAt = [時間, plot0, plot1, ...]
+        });
+        matched += cols.length;
+        // 數值留在計算當下的 K 棒（回測才不會偷看未來），位移另外標示
+        out.plots = cols.map(({ id, title, offset }) => (offset ? { id, title, offset } : { id, title }));
+        const last = studyLastIndex(sb);
+        if (last == null) {
+          out.error = STUDY_LOADING_MSG;
+        } else if (cols.length) {
+          const data = sb._study.data();
+          for (let i = Math.max(data.firstIndex?.() ?? 0, last - count + 1); i <= last; i++) {
+            const v = data.valueAt(i);
+            if (!Array.isArray(v) || !Number.isFinite(v[0])) continue;
+            out.rows.push([
+              normUnixSec(v[0]),
+              ...cols.map((c) => (Number.isFinite(v[c.at]) ? Number(v[c.at].toPrecision(8)) : null)),
+            ]);
+          }
+        }
+      } catch (err) {
+        out.error = `讀取失敗：${err?.message || err}`;
+      }
+      return out;
+    });
+
+    if (studies.length && studies.every((x) => x.error)) {
+      throw new Error(studies.map((x) => `${x.id}（${x.name}）：${x.error}`).join('；'));
+    }
+    if (wanted.length && studies.length && !matched) {
+      throw new Error(`找不到指定的 plots。可用的名稱：${titles.join('、') || '（無）'}`);
+    }
+
+    // 超過字數上限：每個指標保留最新的 n 筆（從最舊的開始丟）
+    const build = (n) => ({
+      studies: studies.map((x) => (x.rows.length > n ? { ...x, rows: x.rows.slice(x.rows.length - n), truncated: true } : x)),
+      truncated: studies.some((x) => x.rows.length > n),
+    });
+    const maxRows = studies.reduce((m, x) => Math.max(m, x.rows.length), 0);
+    const fit = () => {
+      let lo = -1;
+      let hi = maxRows;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (JSON.stringify(build(mid)).length <= maxChars) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    let n = fit();
+    if (n < Math.min(1, maxRows) || n < 0) {
+      for (const x of studies) {
+        x.inputs = [];
+        x.inputs_omitted = true;
+      }
+      n = fit();
+      if (n < 0) throw new Error('指標太多，結果超過字數上限；請指定 study_id 或 plots。');
+    }
+    return build(n);
+  }
+
+  function getStudyInputs(p) {
+    const chart = requireChart();
+    const s = findStudy(chart, p.study_id);
+    const sb = chart.getStudyById(s.id);
+    return { study_id: String(s.id), name: s.name, inputs: readStudyInputs(sb, sb._study.metaInfo()) };
+  }
+
+  /** 檢查型別與選項，數值夾在 min/max 內；不合格就丟出原因 */
+  function checkInputValue(d, value) {
+    const isNumber = ['integer', 'float', 'price', 'time'].includes(d.type);
+    if (isNumber) {
+      const integer = d.type === 'integer' || d.type === 'time';
+      if (integer ? !Number.isInteger(value) : !Number.isFinite(value)) throw new Error(`需要${integer ? '整數' : '數字'}`);
+    } else if (d.type === 'bool') {
+      if (typeof value !== 'boolean') throw new Error('需要 true 或 false');
+    } else if (['text', 'source', 'resolution', 'session', 'symbol', 'color'].includes(d.type)) {
+      if (typeof value !== 'string') throw new Error('需要字串');
+      if (d.type === 'text' && !d.options?.length) throw new Error('自由文字參數不可修改');
+      if (d.type === 'source' && !d.options?.length) throw new Error('讀不到可用的資料來源清單，不可修改');
+      if (d.type === 'resolution' && !/^(\d+[SDWMT]?|[DWM]?)$/.test(value)) throw new Error('時框格式錯誤，例如 60、240、1D');
+    } else {
+      throw new Error(`不支援修改型別 ${d.type}`);
+    }
+    if (Array.isArray(d.options) && d.options.length && !d.options.includes(value)) {
+      throw new Error(`只能是 ${d.options.join(' / ')}`);
+    }
+    if (!isNumber) return value;
+    let out = value;
+    if (Number.isFinite(d.min) && out < d.min) out = d.min;
+    if (Number.isFinite(d.max) && out > d.max) out = d.max;
+    return out;
+  }
+
+  /** 取樣已收盤的資料列（不含最後一根，避免即時跳動被當成重算） */
+  function studySample(sb) {
+    const last = studyLastIndex(sb);
+    if (last == null) return null;
+    const data = sb._study.data();
+    const first = data.firstIndex?.() ?? 0;
+    const picks = new Set();
+    for (let i = last - 1; i >= Math.max(first, last - 100); i--) picks.add(i);
+    const step = Math.max(1, Math.floor((last - first) / 100));
+    for (let i = first; i < last; i += step) picks.add(i);
+    return [...picks].map((i) => [i, data.valueAt(i)]).filter(([, v]) => Array.isArray(v)).map(([i, v]) => [i, v[0], v.slice(1).join()]);
+  }
+
+  function sampleChanged(sb, before) {
+    if (!before) return true; // 改之前沒有資料，現在有了
+    const data = sb._study.data();
+    return before.some(([i, time, values]) => {
+      const v = data.valueAt(i);
+      return Array.isArray(v) && v[0] === time && v.slice(1).join() !== values;
+    });
+  }
+
+  async function waitStudyReady(sb, before, wantedValues, t0, wasLoading) {
+    let sawLoading = false;
+    let idleSeen = !wasLoading; // 改參數前就在載入：那次載入結束不算這次重算完成
+    let changedSince = null;
+    for (;;) {
+      const elapsed = Date.now() - t0;
+      const loading = studyLoading(sb);
+      if (!loading) idleSeen = true;
+      else if (idleSeen) sawLoading = true;
+      try {
+        const values = studyInputValues(sb);
+        if (wantedValues.every(({ id, value }) => values.get(id) === value) && studyLastIndex(sb) != null) {
+          if (sampleChanged(sb, before)) {
+            if (changedSince === null) changedSince = Date.now();
+            if (loading !== true || Date.now() - changedSince >= 1000) return true;
+          } else {
+            changedSince = null;
+          }
+          if (loading === false && (sawLoading || elapsed >= STUDY_SETTLE_MS)) return true;
+        }
+      } catch (_) {}
+      if (elapsed >= STUDY_READY_WAIT_MS) return false;
+      await sleep(100);
+    }
+  }
+
+  async function setStudyInputs(p) {
+    const chart = requireChart();
+    const s = findStudy(chart, p.study_id);
+    const values = p.values;
+    if (!values || typeof values !== 'object' || Array.isArray(values) || !Object.keys(values).length) {
+      throw new Error('values 必須是 {參數id: 新值} 物件。');
+    }
+    const sb = chart.getStudyById(s.id);
+    const defs = sb._study.metaInfo()?.inputs || [];
+    const current = studyInputValues(sb);
+    const next = {};
+    const previous = {};
+    const clamped = [];
+    const errors = [];
+    for (const [id, requested] of Object.entries(values)) {
+      const d = defs.find((x) => x.id === id);
+      if (!d) errors.push(`${id}：沒有這個參數`);
+      else if (!isUserInput(d)) errors.push(`${id}：隱藏或程式碼參數，不可修改`);
+      else if (!current.has(id)) errors.push(`${id}：讀不到目前的值`);
+      else {
+        try {
+          next[id] = checkInputValue(d, requested);
+          previous[id] = current.get(id);
+          if (next[id] !== requested) clamped.push(pruneUndefined({ id, requested, applied: next[id], min: d.min, max: d.max }));
+        } catch (err) {
+          errors.push(`${id}：${err.message}`);
+        }
+      }
+    }
+    if (errors.length) {
+      const ids = defs.filter(isUserInput).map((d) => d.id).join('、');
+      throw new Error(`參數未修改。${errors.join('；')}。可修改的參數 id：${ids || '（無）'}`);
+    }
+
+    const changes = Object.keys(next).filter((id) => next[id] !== previous[id]).map((id) => ({ id, value: next[id] }));
+    const via = typeof sb.setInputValues === 'function' ? 'api' : 'none';
+    const done = (applied, ready, ms, changed) => pruneUndefined({ applied, previous, ready, changed, ms, via, clamped: clamped.length ? clamped : undefined });
+    if (!changes.length) return done(next, studyLastIndex(sb) != null, 0);
+    if (via === 'none') return done({}, false, 0);
+
+    const before = studySample(sb);
+    const t0 = Date.now();
+    const wasLoading = studyLoading(sb) === true;
+    try {
+      sb.setInputValues(changes);
+      const ready = await waitStudyReady(sb, before, changes, t0, wasLoading);
+      const now = studyInputValues(sb);
+      const changed = studyLastIndex(sb) != null && sampleChanged(sb, before);
+      return done(Object.fromEntries(Object.keys(next).map((id) => [id, now.get(id)])), ready, Date.now() - t0, changed);
+    } catch (err) {
+      // 改到一半失敗：盡量改回原值，並一律告知原值
+      const same = () => {
+        try {
+          const now = studyInputValues(sb);
+          return changes.every(({ id }) => now.get(id) === previous[id]);
+        } catch (_) {
+          return false;
+        }
+      };
+      if (!same()) {
+        try { sb.setInputValues(changes.map(({ id }) => ({ id, value: previous[id] }))); } catch (_) {}
+      }
+      throw new Error(`修改參數失敗：${err?.message || err}。${same() ? '參數仍是原值' : '參數可能已被改動，請還原'}，原值 previous=${JSON.stringify(previous)}`);
+    }
+  }
+
+  function withTimeout(promise, ms) {
+    return Promise.race([
+      Promise.resolve(promise),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+    ]);
+  }
+
+  async function readStrategyReportData() {
+    const api = window.TradingViewApi;
+    if (api && typeof api.backtestingStrategyApi === 'function') {
+      try {
+        const bt = await withTimeout(api.backtestingStrategyApi(), 5000);
+        const rep = bt.activeStrategyReportData?.value?.();
+        if (rep) return { rep, name: bt.activeStrategy?.value?.()?.shortDescription };
+      } catch (_) {}
+    }
+    const src = getStrategySource();
+    const rep = src?.reportData?.();
+    return rep ? { rep, name: src.metaInfo?.()?.shortDescription } : null;
+  }
+
+  // 成交紀錄的欄位名稱未在實機確認過：逐一嘗試，找不到進出場欄位就回報 shape:'unknown'
+  function normalizeTrade(t) {
+    const num = (...xs) => xs.find((x) => typeof x === 'number' && Number.isFinite(x)) ?? null;
+    const entry = t?.e || t?.entry;
+    const exit = t?.x || t?.exit;
+    const kind = String(entry?.tp || entry?.type || t?.side || t?.direction || '').toLowerCase();
+    const entryTime = num(entry?.tm, entry?.time, t?.entryTime);
+    const exitTime = num(exit?.tm, exit?.time, t?.exitTime);
+    return {
+      side: /^(le$|long|buy)/.test(kind) ? 'long' : /^(se$|short|sell)/.test(kind) ? 'short' : null,
+      entry_time: entryTime === null ? null : normUnixSec(entryTime),
+      entry_price: num(entry?.p, entry?.price, t?.entryPrice),
+      exit_time: exitTime === null ? null : normUnixSec(exitTime),
+      exit_price: num(exit?.p, exit?.price, t?.exitPrice),
+      qty: num(t?.q, t?.qty, t?.quantity),
+      profit: num(t?.tp?.v, t?.profit?.value, t?.profit),
+      profit_pct: num(t?.tp?.p, t?.profitPercent),
+    };
+  }
+
+  function keyNames(obj) {
+    return Object.entries(obj || {}).flatMap(([k, v]) =>
+      v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).map((sub) => `${k}.${sub}`) : [k]
+    );
+  }
+
+  async function getStrategyTrades(p) {
+    const count = Math.min(Math.max(Math.trunc(Number(p.count)) || 200, 1), 5000);
+    const found = await readStrategyReportData();
+    if (!found) throw new Error('目前圖表上沒有掛載策略，或回測報告尚未產生。');
+    const { rep, name } = found;
+    const base = { strategy: name || 'Active Strategy', currency: rep.currency };
+    if (!Array.isArray(rep.trades)) return { ...base, shape: 'unknown', total: null, report_keys: Object.keys(rep), trades: [] };
+    const total = rep.trades.length;
+    const all = rep.trades.map(normalizeTrade); // 用全部交易判斷格式：最新幾筆可能都還沒出場
+    const trades = all.slice(-count);
+    const hasEntry = all.every((t) => t.entry_time !== null && t.entry_price !== null);
+    const hasExit = all.some((t) => t.exit_time !== null && t.exit_price !== null);
+    if (total && hasEntry && !hasExit) {
+      return { ...base, shape: 'open_only', total, count: trades.length, truncated: total > trades.length, trade_keys: keyNames(rep.trades[total - 1]), trades };
+    }
+    if (total && !hasEntry) {
+      return { ...base, shape: 'unknown', total, trade_keys: keyNames(rep.trades[total - 1]), trades: [] };
+    }
+    return { ...base, shape: 'known', total, count: trades.length, truncated: total > trades.length, trades };
+  }
+
   // ── 5. 註冊所有 Bridge Handlers 並監聽 Nonce 驗證訊息 ─────────────────────────
   const HANDLERS = {
     ping: () => ({ ready: !!monacoApi, editorFound: !!pineEditor() }),
@@ -3184,7 +3594,11 @@
       return r;
     },
     clear_chart: () => clearChart(),
-    take_screenshot: () => takeScreenshot(),
+    take_screenshot: (p) => takeScreenshot(p),
+    get_study_history: (p) => getStudyHistory(p),
+    get_study_inputs: (p) => getStudyInputs(p),
+    set_study_inputs: (p) => setStudyInputs(p),
+    get_strategy_trades: (p) => getStrategyTrades(p),
     get_strategy_report: () => getStrategyReport(),
     get_strategy_inputs: () => getStrategyInputs(),
     // Pine 編輯器操作

@@ -32,6 +32,9 @@ const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp
 export const MAX_IMAGES = 20;
 // Inbound native-messaging frames are capped at 64 MiB (framing.mjs); leave room for the rest of the message.
 export const MAX_IMAGES_BASE64_BYTES = 48 * 1024 * 1024;
+export const MAX_INJECT_TEXT_CHARS = 300_000; // same as the panel's prompt cap (MAX_PROMPT_CHARS)
+// After a `result` with an injected line the CLI has not echoed yet: how long to wait for the echo.
+export const REPLAY_TIMEOUT_MS = 60_000;
 
 export function tmpBase(env = process.env) {
   return path.join(env.TEMP || env.TMP || os.tmpdir(), 'chartpilot');
@@ -53,15 +56,8 @@ export function validateStart(msg) {
     if (!t || !TOOL_RE.test(String(t.name ?? ''))) return { ok: false, message: 'bad tool name' };
   }
   const images = Array.isArray(msg.images) ? msg.images : [];
-  if (images.length > MAX_IMAGES) return { ok: false, message: `at most ${MAX_IMAGES} images per turn (got ${images.length})` };
-  let imageChars = 0;
-  for (const im of images) {
-    if (!im || !IMAGE_EXT[im.mediaType] || typeof im.base64 !== 'string') return { ok: false, message: 'bad image' };
-    imageChars += im.base64.length;
-  }
-  if (imageChars > MAX_IMAGES_BASE64_BYTES) {
-    return { ok: false, message: `images too large: ${Math.ceil(imageChars / 1048576)} MiB base64 (limit ${MAX_IMAGES_BASE64_BYTES / 1048576} MiB)` };
-  }
+  const badImages = checkImages(images);
+  if (badImages) return { ok: false, message: badImages };
   const l = msg.limits ?? {};
   return {
     ok: true,
@@ -83,9 +79,42 @@ export function validateStart(msg) {
         maxToolCalls: Number.isFinite(l.maxToolCalls) && l.maxToolCalls >= 0 ? Math.floor(l.maxToolCalls) : DEFAULT_LIMITS.maxToolCalls,
         turnTimeoutMs: posInt(l.turnTimeoutMs, DEFAULT_LIMITS.turnTimeoutMs),
         toolTimeoutMs: posInt(l.toolTimeoutMs, DEFAULT_LIMITS.toolTimeoutMs),
+        replayTimeoutMs: posInt(l.replayTimeoutMs, REPLAY_TIMEOUT_MS),
       },
     },
   };
+}
+
+// Returns '' when the images are acceptable, else the reason.
+function checkImages(images) {
+  if (images.length > MAX_IMAGES) return `at most ${MAX_IMAGES} images per turn (got ${images.length})`;
+  let imageChars = 0;
+  for (const im of images) {
+    if (!im || !IMAGE_EXT[im.mediaType] || typeof im.base64 !== 'string') return 'bad image';
+    imageChars += im.base64.length;
+  }
+  if (imageChars > MAX_IMAGES_BASE64_BYTES) {
+    return `images too large: ${Math.ceil(imageChars / 1048576)} MiB base64 (limit ${MAX_IMAGES_BASE64_BYTES / 1048576} MiB)`;
+  }
+  return '';
+}
+
+// {type:'inject', turnId, id, text, images?}: a message the user sends while the turn runs.
+export function validateInject(msg) {
+  if (!ID_RE.test(String(msg?.id ?? ''))) return { ok: false, message: 'bad id' };
+  const text = typeof msg.text === 'string' ? msg.text : '';
+  if (text.length > MAX_INJECT_TEXT_CHARS) return { ok: false, message: 'text too long' };
+  const images = Array.isArray(msg.images) ? msg.images : [];
+  const badImages = checkImages(images);
+  if (badImages) return { ok: false, message: badImages };
+  if (!text.trim() && !images.length) return { ok: false, message: 'empty' };
+  return { ok: true, id: String(msg.id), text: text.trim() ? text : '請分析附加內容', images };
+}
+
+function addUsage(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  return { inputTokens: a.inputTokens + b.inputTokens, outputTokens: a.outputTokens + b.outputTokens };
 }
 
 // Kill a process tree by the PID we spawned (never by name).
@@ -162,6 +191,13 @@ export class Turn {
     this.exitSignal = null;
     this.cmdArgs = null;
     this.sysChars = null;
+    this.canInject = false; // claude turn with tools: stdin stays open
+    this.injects = new Map(); // line uuid -> inject id, not yet echoed by the CLI
+    this.injectIds = new Set();
+    this.held = null; // `done` of an earlier result, while the CLI still owes an answer to an injected line
+    this.replayTimer = null;
+    this.needGap = false; // blank line before the next answer's text
+    this.usage = undefined;
     this.donePromise = new Promise((r) => (this._resolve = r));
   }
 
@@ -315,6 +351,7 @@ export class Turn {
       cliVersion: this.cliVersion,
       cliPath: this.cli.path,
       proxyBypassed: this.proxy.apply ? this.proxy.host : '',
+      ...(cmd.inject ? { inject: true } : {}),
     });
 
     const child = spawn(this.cli.command, [...this.cli.prefixArgs, ...cmd.args], {
@@ -330,7 +367,12 @@ export class Turn {
       this.finish(makeError(code, vendor, `spawn failed: ${e.message}`));
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(cmd.stdin ?? '', 'utf8');
+    if (cmd.inject) {
+      this.canInject = true;
+      child.stdin.write(cmd.stdin, 'utf8'); // stays open for injected messages until the turn ends
+    } else {
+      child.stdin.end(cmd.stdin ?? '', 'utf8');
+    }
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (d) => {
@@ -340,22 +382,63 @@ export class Turn {
     const dec = new StringDecoder('utf8');
     let buf = '';
     child.stdout.on('data', (d) => {
-      buf += dec.write(d);
+      const s = dec.write(d);
+      buf += s;
+      if (!s.includes('\n')) return; // an echoed line with images spans many chunks
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i);
         buf = buf.slice(i + 1);
-        if (line.trim()) this.log?.event(line);
+        if (line.trim()) this._logEvent(line);
         this._line(line);
       }
     });
     child.stdout.on('end', () => {
       buf += dec.end();
-      if (buf.trim()) this.log?.event(buf);
+      if (buf.trim()) this._logEvent(buf);
       if (buf.trim()) this._line(buf);
       buf = '';
     });
     child.on('close', (code, signal) => this._onClose(code, signal));
+  }
+
+  // Echoed input lines carry the images as base64: keep those out of the log.
+  _logEvent(line) {
+    const echo = line.includes('"isReplay"');
+    this.log?.event(echo ? line.replace(/("data":\s*")[A-Za-z0-9+/=]{64,}"/g, '$1<omitted>"') : line);
+  }
+
+  // A message from the user while the CLI works. Unknown, finished or invalid: ignored, the turn goes on
+  // (the panel never gets `injected` for it and sends it as the next message).
+  inject(m) {
+    if (this.finished || !this.canInject || m?.turnId !== this.turnId) return;
+    const v = validateInject(m);
+    if (!v.ok || this.injectIds.has(v.id)) return;
+    const uuid = crypto.randomUUID();
+    this.injectIds.add(v.id);
+    this.injects.set(uuid, v.id);
+    this.child.stdin.write(this.vendor.userLine(v.text, v.images, uuid), 'utf8');
+  }
+
+  _onReplay(uuid) {
+    const id = this.injects.get(uuid);
+    if (id === undefined) return; // the echo of the first prompt
+    this.injects.delete(uuid);
+    clearTimeout(this.replayTimer);
+    this._send({ type: 'injected', turnId: this.turnId, id });
+  }
+
+  // A successful result. With stdin open it ends the turn only when the CLI has echoed every injected line;
+  // otherwise the CLI answers those lines next, and that answer's result comes through here again.
+  _onResult(m) {
+    if (!this.canInject) return this.finish(m);
+    this.usage = addUsage(this.usage, m.usage);
+    const done = this.usage ? { ...m, usage: this.usage } : m;
+    if (m.stopReason !== 'end_turn' || !this.injects.size) return this.finish(done);
+    this.held = done;
+    this.needGap = this.sawText;
+    clearTimeout(this.replayTimer);
+    this.replayTimer = setTimeout(() => this.finish(this.held), this.req.limits.replayTimeoutMs);
   }
 
   _line(line) {
@@ -370,7 +453,13 @@ export class Turn {
     for (const m of this.vendor.parseEvent(obj, this.state)) {
       if (this.finished) return;
       if (m.type === 'textDelta' || m.type === 'thinkingDelta') {
-        if (m.type === 'textDelta') this.sawText = true;
+        if (m.type === 'textDelta') {
+          this.sawText = true;
+          if (this.needGap) {
+            this.needGap = false;
+            this._send({ type: 'textDelta', turnId: this.turnId, text: '\n\n' });
+          }
+        }
         for (const part of splitText(m.text)) this._send({ type: m.type, turnId: this.turnId, text: part });
       } else if (m.type === 'progress') {
         // 進度訊號：階段改變立即送出，同一階段最多每 500 ms 送一次
@@ -381,7 +470,11 @@ export class Turn {
           this.progressAt = now;
           this._send({ type: 'progress', turnId: this.turnId, stage: m.stage, name: m.name ?? '', chars: m.chars ?? 0 });
         }
-      } else if (m.type === 'done' || m.type === 'error') {
+      } else if (m.type === 'replay') {
+        this._onReplay(m.uuid);
+      } else if (m.type === 'done') {
+        this._onResult(m);
+      } else if (m.type === 'error') {
         this.finish(m);
       }
     }
@@ -391,6 +484,7 @@ export class Turn {
     this.exitCode = code;
     this.exitSignal = signal ?? null;
     if (this.finished) return;
+    if (code === 0 && this.held) return this.finish(this.held); // CLI left without answering the injected line
     const lastErr = this.state?.lastError ?? '';
     const detail = [lastErr, this.stderrTail.trim(), this.noise.trim()].filter(Boolean).join('\n');
     if (code === 0 && this.sawText) return this.finish({ type: 'done', stopReason: 'end_turn' });
@@ -403,6 +497,7 @@ export class Turn {
     if (this.finished) return { isError: true, text: 'turn already ended' };
     if (!this.toolNames.has(name)) return { isError: true, text: `unknown tool: ${name}` };
     this.callCount++;
+    this.needGap = false; // the panel adds its own blank line after a tool call
     if (this.callCount > this.req.limits.maxToolCalls) {
       setImmediate(() => this.finish({ type: 'done', stopReason: 'max_tool_calls' }));
       return { isError: true, text: `tool call limit reached (${this.req.limits.maxToolCalls})` };
@@ -446,6 +541,9 @@ export class Turn {
     if (this.finished) return this.donePromise;
     this.finished = true;
     clearTimeout(this.timer);
+    clearTimeout(this.replayTimer);
+    this.canInject = false;
+    this.child?.stdin?.end();
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer);
       p.resolve({ isError: true, text: 'turn ended' });

@@ -167,3 +167,20 @@ ${userInstruction ? `\n【使用者額外要求】\n${userInstruction}\n` : ''}
 【逐字稿／文章內容】
 ${transcript}`;
 }
+
+/** 監控回合附在提示後的模擬交易區塊：帳戶摘要（paper/tools.js 的 promptBlock）＋下單規則。 */
+export function buildPaperTickSection({ promptBlock, maxOrdersPerTurn }) {
+  const rules = [
+    '你可以用 paper_* 工具在模擬帳戶下單、改單、撤單、平倉（僅模擬資金）。沒有明確依據就不要下單。',
+    '每一筆進場單都必須帶 stop_loss。',
+    `本回合下單（含改單、撤單、平倉）最多 ${maxOrdersPerTurn} 次。`,
+    '下單時用 method 與 setup 標明依據與型態。',
+    '最後一根 K 線可能尚未收盤，不要當成已確認的訊號。',
+  ];
+  return `${promptBlock}\n\n【模擬交易規則】\n${rules.map((r) => `- ${r}`).join('\n')}`;
+}
+
+/** 本回合無法更新模擬帳戶時，告訴模型沒有 paper 工具。 */
+export function buildPaperUnavailableSection(reason) {
+  return `【模擬交易】本次無法更新模擬帳戶（${String(reason || '未知原因').slice(0, 200)}）。本回合沒有 paper 工具：只做分析，不要下單。`;
+}

@@ -73,6 +73,7 @@ https://github.com/user-attachments/assets/7af86394-3a25-4dbe-b414-cf9cb414608d
 - **寫入前預檢**：在本機估算編譯後 token 數（TradingView 上限 100,256）、plot、`request.*`、變數數量與迴圈負載，超過上限時先精簡再寫入。數字是估算，不會實際執行腳本。
 - **長腳本索引**：安裝 helper 與 [CodeGraph](https://github.com/colbymchenry/codegraph) 後，AI 修改約 300 行以上的腳本時可直接查函式與呼叫關係。
 - 寫入前先開啟全新空白腳本，避免覆蓋你原本開著的腳本。
+- **自動調參**：在目前圖表上逐一試指標或策略的參數（最多 4 個），以前 70% 資料挑選、後 30% 驗證，並標示過度擬合警訊；結束後還原原始設定，由你決定是否套用。
 - Pine 編輯器內的「AI 修改」浮動對話窗（含差異預覽），以及編譯錯誤彈窗內的「AI 修復全部錯誤／僅修復此錯誤」按鈕。
 - 讀取策略回測報告與輸入參數；「逐字稿轉腳本」可把交易教學逐字稿轉為 Pine 腳本。
 
@@ -98,6 +99,7 @@ AI 在需要時會呼叫這些以程式碼計算的工具（而不是憑印象�
 ### 監控與自我學習
 
 - **市場監控**（預設關閉）：側邊欄頂部按鈕開啟後，會定時對目前圖表重新分析。間隔可設為秒／分／時／日（最短 1 秒），可選擇每次到時間都更新、只在出現新 K 線時更新，或只在價格變動達門檻時更新，並可設定每次更新前是否先清除舊 AI 繪圖。監控時 AI 只分析目前圖表，不會切換商品或時框，也不會執行清空類的破壞性操作；結果存於歷史對話的「市場監控紀錄」（最近 20 則）。若出現無法重試的錯誤（例如額度用完、未登入）或連續 3 次更新失敗，監控會自動關閉。
+- **AI 模擬交易**（設定視窗的「模擬交易」分頁，預設關閉）：搭配市場監控，由 AI 在本機模擬帳戶下單、調整停損停利與平倉。只使用模擬資金，不會送出真實訂單。
 - **自我學習**（設定視窗的「自我學習」分頁，預設啟用，可關閉）：AI 以 `record_forecast` 記錄預測（繪製倉位框時也會自動補記），之後對照真實 K 線評分（命中／未中／逾期／未成交等），把失誤整理成教訓，並在下次相關分析時放進提示中提醒 AI。預設以規則產生教訓；也可選擇讓目前模型撰寫教訓（會額外消耗 token）。這**不是模型微調**，只是「記錄 → 評分 → 教訓 → 檢索」。資料存在 `chrome.storage.local`，可匯出／匯入 JSON；若已安裝 helper，另會備份到 `%LOCALAPPDATA%\ChartPilot\learning`。
 
 ### 訂閱登入（本機 CLI）
@@ -111,6 +113,7 @@ AI 在需要時會呼叫這些以程式碼計算的工具（而不是憑印象�
 | Gemini | Google Antigravity（`agy`） |
 
 - 僅支援 **Windows + Chrome**，需要 Node.js 20 以上與已安裝並登入的 CLI。
+- 執行中可補充指令：Claude 會在目前步驟結束後讀到；Codex 與 Gemini 則在該回合結束後送出。
 - 可選擇模型與推理強度；CLI 只能使用 ChartPilot 提供的圖表工具，嘗試使用內建的 Bash／檔案等工具時整輪會被中止。
 - 模型清單會自動更新，並在同系列有新版時自動改用（可在設定關閉）；API 金鑰模式也適用。
 - CLI 版本過舊時，設定畫面可「檢查版本」，並以「一鍵更新」執行 helper 內固定的更新指令（不接受任意指令）。
@@ -271,6 +274,7 @@ AI 透過 function calling 使用下列工具。
 | | `pine_graph` | 查詢長腳本的函式與呼叫關係（需 helper 與 CodeGraph） |
 | | `pine_restore_backup` | 還原上一版 |
 | 策略 | `get_strategy_report` / `get_strategy_inputs` | 回測績效與輸入參數 |
+| | `tune_inputs` | 自動調參：試參數組合、樣本外驗證並還原 |
 | 進階分析 | `quick_backtest` / `historical_analogs` | 快速回測／歷史相似走勢 |
 | | `detect_candle_patterns` / `detect_chart_patterns` / `detect_divergence` | K 線型態／圖表型態／指標背離 |
 | | `market_regime` / `volume_profile` | 市場狀態／量價分佈 |
@@ -282,6 +286,9 @@ AI 透過 function calling 使用下列工具。
 | | `crypto_derivatives` / `crypto_klines` | 加密貨幣衍生品數據／交易所 K 線 |
 | 計畫與學習 | `submit_trade_plan` / `check_plan_consistency` | 登記交易計畫／檢查計畫與繪圖一致性 |
 | | `record_forecast` | 記錄預測，供日後自動評分 |
+| 模擬交易 | `paper_get_account` / `paper_history` | 模擬帳戶狀態／已平倉交易與績效 |
+| | `paper_place_order` / `paper_modify` | 下模擬單／修改掛單或停損停利 |
+| | `paper_cancel_order` / `paper_close_position` | 取消掛單／平倉 |
 
 ⚠ 標記的破壞性工具由用戶端強制攔截，須先經你確認（可在設定中調整）。切換商品單輪最多 3 次、切換時框單輪最多 9 次，且每次切換間隔至少 1.5 秒。
 
@@ -326,7 +333,7 @@ flowchart LR
 ```
 
 - **無後端**：側邊欄直接以 `fetch` 連到你設定的 API 地址，沒有任何中介伺服器；使用訂閱登入時，則由本機 helper 啟動你自己的 CLI。
-- **本機保存**：API Key、對話紀錄、範本、本機繪圖與自我學習資料皆在 `chrome.storage.local`。
+- **本機保存**：API Key、對話紀錄、範本、本機繪圖、模擬交易帳戶與自我學習資料皆在 `chrome.storage.local`。
 - **會送到你的 LLM（或 CLI 的廠商）的內容**：你的提問、AI 為了回答而讀取的 K 線／指標／Pine 程式碼，以及你主動附加的截圖或檔案。
 - **會對外發出的其他請求**：
   - 更新檢查：GitHub（見[檢查更新與升級](#檢查更新與升級)）。
@@ -372,6 +379,8 @@ flowchart LR
     │   ├── indicators.js          # 指標庫（含 LSS 狙擊手）
     │   ├── analysis/              # 進階分析工具：波浪、回測、風險、型態、計畫、日曆、加密貨幣、台灣期貨…
     │   ├── monitor.js             # 市場監控
+    │   ├── paper/                 # 模擬交易：撮合引擎、帳戶保存、AI 工具、匯入匯出
+    │   ├── tune/                  # 自動調參：搜尋、評分、執行與還原
     │   ├── learning.js            # 自我學習
     │   ├── update-check.js        # 更新檢查
     │   ├── prompts.js             # 系統提示詞
@@ -380,6 +389,8 @@ flowchart LR
     └── sidepanel/
         ├── sidepanel.js           # UI 控制器
         ├── learning-panel.js      # 「自我學習」設定分頁
+        ├── paper-panel.js         # 「模擬交易」設定分頁
+        ├── tune-panel.js          # 「自動調參」面板
         └── sidepanel.css          # 樣式與亮／暗主題
 ```
 

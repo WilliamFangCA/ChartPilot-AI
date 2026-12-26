@@ -6,7 +6,12 @@
  * - 預設關閉（cp_monitor.enabled = false）。關閉時沒有任何計時器、也不會發任何請求。
  * - 計時器：側邊欄頁面內 1 秒心跳，Date.now() >= nextRunAt 才觸發；不用長 setTimeout（沒有間隔上限）。
  * - 固定延遲：nextRunAt = 本次結束時間 + 間隔，因此永不重疊、也不會補跑。
+ * - 模擬交易（deps.paper）：每次 tick 在 gate 之前以圖表 K 線推進帳戶（不呼叫模型）；
+ *   config.paperAuto 開啟時，AI 回合另外拿到 paper_* 工具。
  */
+
+import { intervalSeconds } from './paper/engine.js';
+import { buildPaperTickSection, buildPaperUnavailableSection } from './prompts.js';
 
 export const MONITOR_CONFIG_KEY = 'cp_monitor';
 export const MONITOR_STATE_KEY = 'cp_monitor_state';
@@ -36,7 +41,11 @@ const FATAL_CODES = new Set([
 ]);
 
 /** 自動監控期間禁止 AI 切換商品／時框（避免使用者眼前的圖表一直跳） */
-const BLOCKED_TOOLS = new Set(['change_symbol', 'set_resolution']);
+const BLOCKED_TOOLS = new Set(['change_symbol', 'set_resolution', 'set_study_inputs', 'tune_inputs']);
+
+const PAPER_WRITE_TOOLS = new Set(['paper_place_order', 'paper_modify', 'paper_cancel_order', 'paper_close_position']);
+const PAPER_MAX_BARS = 500;
+const SCREENSHOT_MAX_EDGE = 1280;
 
 export const DEFAULT_PROMPT =
   '請對目前圖表做一次精簡的盤面更新：先用本地工具讀取最新 K 線與關鍵支撐壓力，說明目前趨勢、關鍵價位與主要風險，並在圖上畫出最重要的支撐／壓力區間。';
@@ -84,6 +93,8 @@ export function defaultConfig() {
     gate: 'always',
     movePct: 0.5,
     mode: 'replace',
+    paperAuto: false, // AI 在模擬帳戶自動交易
+    attachShot: false, // 每次更新附一張圖表截圖
   };
 }
 
@@ -104,6 +115,8 @@ export function normalizeConfig(raw) {
     gate: GATES.includes(r.gate) ? r.gate : d.gate,
     movePct: Number.isFinite(movePct) && movePct > 0 ? movePct : d.movePct,
     mode: r.mode === 'add' ? 'add' : 'replace',
+    paperAuto: r.paperAuto === true,
+    attachShot: r.attachShot === true,
   };
 }
 
@@ -164,6 +177,16 @@ export function evaluateGate(cfg, bar, state) {
     return { run: false, reason: `價格變動 ${pct.toFixed(2)}% < ${cfg.movePct}%` };
   }
   return { run: true };
+}
+
+/** 推進模擬帳戶要讀幾根 K 線：游標之後的根數 + 2，最多 500。沒有游標只需最新兩根。 */
+export function paperBarCount(cursor, interval, nowMs) {
+  const since = cursor?.closedDone || cursor?.openDone || 0;
+  if (!since) return 2;
+  const iv = intervalSeconds(interval);
+  if (!iv) return PAPER_MAX_BARS; // 非時間型時框：無法推算根數
+  const bars = Math.max(0, Math.ceil((nowMs / 1000 - since) / iv));
+  return Math.min(PAPER_MAX_BARS, bars + 2);
 }
 
 /** 組出一次監控更新要送給模型的單一 user 訊息 */
@@ -233,7 +256,8 @@ function abortError() {
  *  now, setInterval, clearInterval, storage{get,set}, owner,
  *  getEndpoint(), isEndpointConfigured(ep), isUserBusy(), getChart() → {connected,symbol,interval},
  *  execOnChart(tool,params), runAgentTurn(opts), getSessions(), upsertSession(s),
- *  resolvePrompt(config) → string, errorText(err, endpoint) → string, createId()
+ *  resolvePrompt(config) → string, errorText(err, endpoint) → string, createId(),
+ *  paper（選填）：createPaperRuntime() 的結果，使用 getAccount()、sync()、turnContext()
  */
 export function createMonitor(deps = {}) {
   const now = deps.now || (() => Date.now());
@@ -257,6 +281,7 @@ export function createMonitor(deps = {}) {
   let consecutiveErrors = 0;
   let skipReason = '';
   let phase = '';
+  let paperError = null; // 最後一次模擬帳戶同步失敗 {text, at}；成功即清除
   let disposed = false;
   const listeners = new Set();
 
@@ -278,6 +303,7 @@ export function createMonitor(deps = {}) {
       lastRunAt: state.lastRunAt,
       runCount: state.runCount,
       lastError: state.lastError,
+      paperError,
       intervalMs: intervalMs(),
       config: { ...config },
     };
@@ -294,10 +320,49 @@ export function createMonitor(deps = {}) {
     }
   }
 
-  async function saveConfig() {
+  // 設定由所有視窗共用：讀、改、寫排隊進行，只併入這次的變更，不用本頁的舊設定整份蓋回去
+  let configQueue = Promise.resolve();
+  function withConfig(fn) {
+    // 同一瞬間兩個視窗各改一項也不能互相蓋掉（例如另一邊剛按停止）
+    const locks = globalThis.navigator?.locks;
+    const run = configQueue.then(() => (locks?.request ? locks.request(MONITOR_CONFIG_KEY, () => fn()) : fn()));
+    configQueue = run.catch(() => {});
+    return run;
+  }
+
+  /** 讀已儲存的設定；讀不到（或從未存過）回傳本頁目前的設定 */
+  async function readConfig() {
+    try {
+      const raw = (await storage.get([MONITOR_CONFIG_KEY]))?.[MONITOR_CONFIG_KEY];
+      if (raw && typeof raw === 'object') return normalizeConfig(raw);
+    } catch (_) {}
+    return config;
+  }
+
+  async function writeConfig(patch) {
+    config = normalizeConfig({ ...(await readConfig()), ...patch });
     try {
       await storage?.set({ [MONITOR_CONFIG_KEY]: config });
     } catch (_) {}
+  }
+
+  /** 採用別的視窗改過的設定：那邊關閉就立刻停；那邊開啟，本頁先當候補（租約在對方手上） */
+  function adoptConfig() {
+    return withConfig(async () => {
+      if (disposed) return;
+      const stored = await readConfig();
+      if (disposed) return;
+      const ivChanged = stored.value !== config.value || stored.unit !== config.unit;
+      config = stored;
+      if (!config.enabled && active) return stopLocal();
+      if (config.enabled && !active) return startLocal(true, true);
+      if (active && ivChanged && !inFlight) state.nextRunAt = now() + intervalMs();
+      emit();
+    });
+  }
+
+  function onStorageChanged(changes) {
+    if (changes && MONITOR_CONFIG_KEY in changes) void adoptConfig();
   }
 
   async function saveState() {
@@ -325,26 +390,26 @@ export function createMonitor(deps = {}) {
     emit();
   }
 
-  async function startLocal(isResume) {
+  /** standby：別的視窗剛開啟監控，等它先取得租約，本頁下次同步才檢查 */
+  async function startLocal(isResume, standby = false) {
     const p = parseInterval(config.value, config.unit);
     if (!p.ok) {
-      config.enabled = false;
-      await saveConfig();
+      await writeConfig({ enabled: false });
       emit();
       return;
     }
     stopTimer();
     active = true;
-    blocked = false;
+    blocked = standby;
     resumed = !!isResume;
     consecutiveErrors = 0;
     skipReason = '';
     state.nextRunAt = now() + p.ms;
-    lastSync = -Infinity;
+    lastSync = standby ? now() : -Infinity;
     timer = setIv(() => {
       void heartbeat();
     }, HEARTBEAT_MS);
-    await saveState();
+    if (!standby) await saveState(); // 候補不寫，避免蓋掉對方的租約
     emit();
   }
 
@@ -463,7 +528,7 @@ export function createMonitor(deps = {}) {
     config.enabled = false;
     stopLocal();
     if (state.lease?.owner === owner) state.lease = null;
-    await saveConfig();
+    await withConfig(() => writeConfig({ enabled: false }));
     await saveState();
     emit();
   }
@@ -495,26 +560,126 @@ export function createMonitor(deps = {}) {
     await saveState();
   }
 
+  // ── 模擬交易 ──
+
+  /** 目前圖表的商品／時框；讀不到回傳 null。 */
+  async function readChartKey() {
+    try {
+      const r = await deps.execOnChart('get_symbol_interval', {});
+      const symbol = r?.result?.symbol;
+      const interval = String(r?.result?.interval ?? '');
+      return r?.status !== 'error' && symbol && interval ? { symbol, interval } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  const sameChart = (a, b) => !!a && !!b && a.symbol === b.symbol && a.interval === b.interval;
+
+  function paperFailed(reason) {
+    paperError = { text: String(reason || '未知原因'), at: now() };
+    emit();
+    return { ok: false, error: paperError.text };
+  }
+
+  /**
+   * 用圖表 K 線推進模擬帳戶。K 線前後各讀一次商品／時框，不一致就不入帳。
+   * 失敗只記錄、不中斷監控；只有中止會往外丟。
+   */
+  async function syncPaper(ctl) {
+    const checkAbort = () => {
+      if (ctl.signal.aborted) throw abortError();
+    };
+    try {
+      const before = await readChartKey();
+      checkAbort();
+      if (!before) return paperFailed('無法讀取圖表商品／時框');
+      const account = await deps.paper.getAccount();
+      const cursor = account?.cursor?.[`${before.symbol}|${before.interval}`];
+      const r = await deps.execOnChart('get_ohlcv_bars', { count: paperBarCount(cursor, before.interval, now()), for_sync: true });
+      const bars = r?.result?.bars;
+      if (r?.status === 'error' || !Array.isArray(bars) || !bars.length) {
+        checkAbort();
+        return paperFailed(r?.result?.error || '無法讀取 K 線');
+      }
+      const after = await readChartKey();
+      checkAbort();
+      // K 線自帶讀取當下的商品／時框（舊版頁面腳本沒有）
+      const own = r.result.symbol ? { symbol: r.result.symbol, interval: String(r.result.interval ?? '') } : before;
+      if (!sameChart(before, after) || !sameChart(before, own)) return paperFailed('讀取 K 線期間圖表切換了，本次不入帳');
+      const res = await deps.paper.sync({ ...before, bars });
+      checkAbort();
+      if (!res?.ok) return paperFailed(res?.error || '同步失敗');
+      const last = bars[bars.length - 1];
+      if (!res.newest) return paperFailed('圖表沒有可用的 K 線');
+      if (res.newest.barTime > last.time) return paperFailed('圖表 K 線比帳戶已處理的舊（回放模式？）');
+      paperError = null;
+      const settings = res.state?.settings || account?.settings;
+      return { ok: true, ...before, last, maxOrdersPerTurn: settings?.maxOrdersPerTurn };
+    } catch (err) {
+      if (ctl.signal.aborted) throw abortError();
+      return paperFailed(err?.message || String(err));
+    }
+  }
+
+  /**
+   * 包住回合情境的 exec：停止監控、回合結束、關閉自動交易、或圖表換了商品／時框後，不再寫入。
+   */
+  function guardPaper(turn, synced, ctl, isOver) {
+    let drifted = false; // 本回合曾發現圖表換過：AI 讀到的資料可能屬於別的商品
+    const refuse = (error) => ({ status: 'error', result: { error } });
+    const halted = () => ctl.signal.aborted || isOver() || !config.paperAuto;
+    // 停止可能是在別的視窗按的：每次都重讀已儲存的設定，不等定時同步
+    const stopped = async () => {
+      if (halted()) return true;
+      const stored = await readConfig();
+      return halted() || !stored.paperAuto || (active && !stored.enabled);
+    };
+    return {
+      tools: turn.tools,
+      async exec(name, args) {
+        if (!PAPER_WRITE_TOOLS.has(name)) return turn.exec(name, args);
+        if (!drifted && !halted()) drifted = !sameChart(synced, await readChartKey());
+        if (await stopped()) return refuse('監控或自動交易已停止，未執行。');
+        if (drifted) {
+          return refuse(`圖表已不是本回合同步的 ${synced.symbol} ${synced.interval}，本回合不可下單／改單／撤單／平倉。`);
+        }
+        const out = await turn.exec(name, args);
+        // turn.exec 寫入途中才停止：撤掉剛送出的進場單／平倉單（下一根 K 線前不會成交）
+        const id = out?.result?.order?.id;
+        const undoable = name === 'paper_place_order' || name === 'paper_close_position';
+        if (out?.status === 'ok' && id && undoable && (await stopped())) {
+          const undo = await deps.paper.turnContext();
+          const res = await undo.exec('paper_cancel_order', { id });
+          return refuse(res?.status === 'ok' ? '監控已停止，剛送出的單已撤銷。' : `監控已停止，但撤銷 ${id} 失敗。`);
+        }
+        return out;
+      },
+    };
+  }
+
   async function tickBody(ctl) {
     const ivMs = intervalMs();
     const retry = Math.min(RETRY_MS, ivMs);
     skipReason = '';
     const endpoint = deps.getEndpoint?.();
+    const chart = deps.getChart?.() || {};
+    // 帳戶推進不需要模型：忙碌、未設定 API、gate 略過時照樣做
+    const synced = deps.paper && chart.connected ? await syncPaper(ctl) : null;
 
     if (deps.isUserBusy?.()) return skip('你正在對話中', retry);
     if (!endpoint || (deps.isEndpointConfigured && !deps.isEndpointConfigured(endpoint))) {
       return skip('未設定 API', retry);
     }
-    const chart = deps.getChart?.() || {};
     if (!chart.connected) return skip('未連線', retry);
 
     let probe = null;
     if (config.gate !== 'always') {
-      const r = await deps.execOnChart('get_ohlcv_bars', { count: 1 });
+      const r = synced?.ok ? null : await deps.execOnChart('get_ohlcv_bars', { count: 1 });
       const bars = r?.result?.bars;
-      const last = Array.isArray(bars) ? bars[bars.length - 1] : null;
+      const last = synced?.ok ? synced.last : Array.isArray(bars) ? bars[bars.length - 1] : null;
       if (ctl.signal.aborted) throw abortError();
-      if (!r || r.status === 'error' || !last || !Number.isFinite(Number(last.time)) || !Number.isFinite(Number(last.close))) {
+      if ((!synced?.ok && (!r || r.status === 'error')) || !last || !Number.isFinite(Number(last.time)) || !Number.isFinite(Number(last.close))) {
         return skip('無法讀取 K 線', retry);
       }
       probe = { time: Number(last.time), close: Number(last.close) };
@@ -523,8 +688,10 @@ export function createMonitor(deps = {}) {
     }
 
     // ── 真正執行一次分析 ──
-    const symbol = chart.symbol || '';
-    const resolution = chart.interval || '';
+    const trading = !!synced && config.paperAuto;
+    // 自動交易時以同步到的圖表為準（側欄的圖表狀態可能還沒更新）
+    const symbol = (trading && synced.ok ? synced.symbol : chart.symbol) || '';
+    const resolution = (trading && synced.ok ? synced.interval : chart.interval) || '';
     const n = state.runCount + 1;
     const startedAt = now();
     state.nextRunAt = null;
@@ -533,7 +700,7 @@ export function createMonitor(deps = {}) {
       basePrompt = String((await deps.resolvePrompt?.(config)) || '');
     } catch (_) {}
     if (ctl.signal.aborted) throw abortError();
-    const prompt = buildTickPrompt({
+    let prompt = buildTickPrompt({
       basePrompt,
       mode: config.mode,
       symbol,
@@ -541,20 +708,50 @@ export function createMonitor(deps = {}) {
       n,
       lastConclusion: state.lastConclusion,
     });
+    let image = null;
+    if (config.attachShot) {
+      try {
+        const shot = await deps.execOnChart('take_screenshot', { max_edge: SCREENSHOT_MAX_EDGE });
+        if (shot?.status !== 'error') image = shot?.image || shot?.result?.image || null;
+      } catch (_) {
+        /* 截圖失敗：照常分析，只是不附圖 */
+      }
+      if (ctl.signal.aborted) throw abortError();
+    }
+    // 一次 tick = 一個模擬交易回合（下單次數上限以此計）
+    let paperTurn = null;
+    let over = false;
+    if (trading) {
+      let failure = synced.ok ? '' : synced.error;
+      if (synced.ok) {
+        try {
+          const turn = await deps.paper.turnContext({ signal: ctl.signal });
+          paperTurn = guardPaper(turn, synced, ctl, () => over);
+          prompt += `\n\n${buildPaperTickSection({ promptBlock: turn.promptBlock, maxOrdersPerTurn: synced.maxOrdersPerTurn })}`;
+        } catch (err) {
+          failure = paperFailed(err?.message || String(err)).error;
+        }
+      }
+      if (failure) prompt += `\n\n${buildPaperUnavailableSection(failure)}`;
+      if (ctl.signal.aborted) throw abortError();
+    }
     phase = '思考規劃中';
     emit();
 
     const guardedExec = (tool, params) =>
       BLOCKED_TOOLS.has(tool)
-        ? Promise.resolve({ status: 'error', result: { error: '自動監控期間不可切換商品或時框，請只分析目前圖表。' } })
+        ? Promise.resolve({
+            status: 'error',
+            result: { error: `自動監控期間停用 ${tool}（不可切換商品／時框、修改或調整指標與策略參數），請只分析目前圖表。` },
+          })
         : deps.execOnChart(tool, params);
 
     // 私有歷史：只有這一則 prompt，不含使用者的對話；不傳 onRequestConfirm → 破壞性工具一律被拒
-    const out = await deps.runAgentTurn({
+    const request = {
       endpoint,
       mode: 'copilot',
       chartContext: { symbol, interval: resolution },
-      conversationHistory: [{ role: 'user', text: prompt }],
+      conversationHistory: [{ role: 'user', text: prompt, ...(image ? { images: [image] } : {}) }],
       confirmDestructive: true,
       autoVerifyPine: false,
       signal: ctl.signal,
@@ -563,7 +760,14 @@ export function createMonitor(deps = {}) {
         phase = String(ph || '');
         emit();
       },
-    });
+      ...(paperTurn ? { paper: paperTurn } : {}),
+    };
+    let out;
+    try {
+      out = await deps.runAgentTurn(request);
+    } finally {
+      over = true;
+    }
     if (ctl.signal.aborted) throw abortError();
 
     const conclusion = String(out?.text || '').trim();
@@ -624,39 +828,46 @@ export function createMonitor(deps = {}) {
       state = normalizeState(data[MONITOR_STATE_KEY]);
       if (config.enabled) await startLocal(true);
       else emit();
+      storage?.onChanged?.addListener?.(onStorageChanged);
       return snapshot();
     },
 
     /** 變更設定。value/unit 或啟用時會先驗證間隔。回傳 {ok, error?} */
-    async setConfig(patch = {}) {
-      const touchesInterval = 'value' in patch || 'unit' in patch;
-      const merged = { ...config, ...patch };
-      const p = parseInterval(merged.value, merged.unit);
-      if ((touchesInterval || patch.enabled === true) && !p.ok) return { ok: false, error: p.error };
-      const next = normalizeConfig(merged);
-      const wasEnabled = config.enabled;
-      const ivChanged = next.value !== config.value || next.unit !== config.unit;
-      config = next;
-      await saveConfig();
-      if (!wasEnabled && config.enabled) {
-        state.lastError = null;
-        await startLocal(false);
-      } else if (wasEnabled && !config.enabled) {
-        stopLocal();
-        if (state.lease?.owner === owner) state.lease = null;
-        await saveState();
-      } else if (config.enabled && active && ivChanged && !inFlight) {
-        state.nextRunAt = now() + intervalMs();
-        emit();
-      } else {
-        emit();
-      }
-      return { ok: true };
+    setConfig(patch = {}) {
+      // 關閉要立刻生效，不等排隊與讀寫
+      if (patch.enabled === false) stopLocal();
+      return withConfig(async () => {
+        const touchesInterval = 'value' in patch || 'unit' in patch;
+        const before = config;
+        const merged = { ...(await readConfig()), ...patch };
+        const p = parseInterval(merged.value, merged.unit);
+        if ((touchesInterval || patch.enabled === true) && !p.ok) return { ok: false, error: p.error };
+        await writeConfig(patch);
+        const ivChanged = config.value !== before.value || config.unit !== before.unit;
+        if (config.enabled && !active) {
+          // 不是本頁開啟的（別的視窗正在監控）：只當候補
+          const mine = patch.enabled === true;
+          if (mine) state.lastError = null;
+          await startLocal(!mine, !mine);
+        } else if (!config.enabled) {
+          if (active) stopLocal();
+          if (state.lease?.owner === owner) {
+            state.lease = null;
+            await saveState();
+          }
+          emit();
+        } else {
+          if (active && ivChanged && !inFlight) state.nextRunAt = now() + intervalMs();
+          emit();
+        }
+        return { ok: true };
+      });
     },
 
     /** 面板關閉：停止心跳並中止進行中的更新；config.enabled 保持不變（下次開啟會恢復） */
     async dispose() {
       disposed = true;
+      storage?.onChanged?.removeListener?.(onStorageChanged);
       stopLocal();
       if (state.lease?.owner === owner) {
         state.lease = null;

@@ -32,6 +32,15 @@ async function findTradingViewTab() {
   return tvTabs[0] || null;
 }
 
+async function getPinnedTab(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return /^https:\/\/[^/]*tradingview\.com\//i.test(tab?.url || '') ? tab : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function cleanPineResponse(rawText) {
   const block = extractPineBlock(rawText);
   if (block) return block.code;
@@ -108,7 +117,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 3. 轉發工具指令至當前開啟的 TradingView 圖表分頁
   if (msg.type === 'PANEL_EXEC') {
     (async () => {
-      const tab = await findTradingViewTab();
+      // 自動調參會指定分頁：中途切換分頁時，試驗與還原仍作用在同一張圖表
+      const pinned = msg.tabId != null;
+      const tab = pinned ? await getPinnedTab(msg.tabId) : await findTradingViewTab();
+      if (pinned && !tab) {
+        sendResponse({ ok: false, status: 'error', tabGone: true, result: { error: '原本的 TradingView 圖表分頁已關閉。' } });
+        return;
+      }
       if (!tab?.id) {
         sendResponse({
           ok: false,
@@ -125,11 +140,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           params: msg.params || {},
         });
         sendResponse(
-          res || {
-            ok: false,
-            status: 'error',
-            result: { error: 'TradingView 分頁未回應，請重新整理該圖表分頁後再試。' },
-          }
+          res
+            ? { ...res, tabId: tab.id }
+            : {
+                ok: false,
+                status: 'error',
+                result: { error: 'TradingView 分頁未回應，請重新整理該圖表分頁後再試。' },
+              }
         );
       } catch (err) {
         const disconnected = /Receiving end does not exist|Could not establish connection/i.test(

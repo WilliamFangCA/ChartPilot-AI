@@ -2262,6 +2262,127 @@ body {
   display: none;
 }
 
+/* 模擬交易分頁（paper-panel.js 會加上 cp-has-paper）：分頁改兩欄，窄側邊欄（320px）也不橫向捲動 */
+.cp-settings-tabs.cp-has-paper {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* 沒有訊息時不畫空框 */
+.cp-paper-pane .cp-field-hint:empty { display: none; }
+.cp-paper-pane,
+.cp-paper-pane .cp-form-group {
+  min-width: 0;
+}
+.cp-paper-pane[hidden],
+.cp-paper-pane [hidden] {
+  display: none;
+}
+.cp-paper-pane p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cp-paper-banner,
+.cp-paper-alert {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cp-warn-border);
+  background: var(--cp-warn-soft);
+  color: var(--cp-text);
+  font-size: var(--cp-ui-font-size, 12px);
+  overflow-wrap: anywhere;
+}
+.cp-paper-alert {
+  border-color: var(--cp-bear-border);
+  background: var(--cp-bear-soft);
+}
+.cp-paper-pane .cp-paper-warn {
+  color: var(--cp-warn);
+}
+.cp-paper-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cp-paper-btns button:disabled,
+.cp-paper-pane input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cp-paper-pane .cp-paper-danger {
+  color: var(--cp-bear);
+}
+.cp-paper-pane button:focus-visible,
+.cp-paper-pane input:focus-visible {
+  outline: 2px solid var(--cp-primary);
+  outline-offset: 2px;
+}
+.cp-paper-account {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.cp-paper-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.cp-paper-stat,
+.cp-paper-item {
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--cp-border);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.cp-paper-stat {
+  display: flex;
+  flex-direction: column;
+  color: var(--cp-text);
+  font-variant-numeric: tabular-nums;
+}
+.cp-paper-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.cp-paper-item-title,
+.cp-paper-item-value {
+  font-size: var(--cp-ui-font-size, 12px);
+  font-weight: 600;
+  color: var(--cp-text);
+}
+.cp-paper-item-meta {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+  color: var(--cp-text-secondary);
+  line-height: 1.4;
+}
+.cp-paper-item-value.cp-paper-up {
+  color: var(--cp-bull);
+}
+.cp-paper-item-value.cp-paper-down {
+  color: var(--cp-bear);
+}
+.cp-paper-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 110px;
+  align-items: center;
+  gap: 2px 8px;
+}
+.cp-paper-field .cp-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.cp-paper-field-err {
+  grid-column: 1 / -1;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 1px);
+  color: var(--cp-bear);
+  overflow-wrap: anywhere;
+}
+
 .cp-settings-tab {
   padding: 6px 10px;
   border-radius: 7px;
@@ -2963,4 +3084,16 @@ html[data-minimal="true"] .cp-send-btn svg {
 
 .cp-model-notice[hidden] {
   display: none;
+}
+
+/* 自動調參（Pine 模式輸入區上方，可收合） */
+#cp-tune-host {
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.cp-tune > summary {
+  padding: 0 0 6px;
+  font-size: var(--cp-ui-font-size, 12px);
+  cursor: pointer;
 }

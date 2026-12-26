@@ -23,6 +23,41 @@ export function readStdin() {
   });
 }
 
+// Open stdin (--replay-user-messages): one input line at a time; next() resolves null once stdin ended.
+export function lineReader() {
+  const lines = [];
+  let buf = '';
+  let ended = false;
+  let waiter = null;
+  const wake = () => {
+    if (!waiter || (!lines.length && !ended)) return;
+    const w = waiter;
+    waiter = null;
+    w(lines.length ? lines.shift() : null);
+  };
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      lines.push(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+    }
+    wake();
+  });
+  process.stdin.on('end', () => {
+    ended = true;
+    wake();
+  });
+  return {
+    next: () =>
+      new Promise((resolve) => {
+        waiter = resolve;
+        wake();
+      }),
+  };
+}
+
 export function envReport() {
   const e = {};
   for (const k of STRIPPED) e[k] = process.env[k] ?? null;

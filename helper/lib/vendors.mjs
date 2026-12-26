@@ -1,6 +1,7 @@
 // Vendor table: one entry per CLI. A new vendor = a new entry here (no gemini: its CLI refuses personal accounts).
 // Each entry: { name, label, bin, npmPkg, defaultModel, buildCommand(opts), newState(opts), parseEvent(obj, state) }.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -250,26 +251,37 @@ const claude = {
     if (o.env?.CHARTPILOT_CLAUDE_ISOLATE === '1') args.push('--setting-sources', 'project');
     if (o.effort) args.push('--effort', o.effort);
     if (o.model) args.push('--model', o.model);
-    // Images (verified with Claude Code 2.1.341): stream-json input, ONE user-message line on stdin, text block first,
-    // then one base64 image block per image. Output stays stream-json; the user message is not echoed back
-    // (that needs --replay-user-messages, which we never pass). Without images stdin stays the plain prompt.
+    // Turns with tools (probed with Claude Code 2.1.341): stream-json input, stdin stays open, so a later user line is
+    // read after the running tool ends; --replay-user-messages echoes each line (with our uuid) once the model has it.
+    // One-shot turns: the plain prompt, or with images one stream-json line (not echoed back); stdin is closed at once.
+    const inject = !!o.hasTools;
     let stdin = o.prompt;
     const images = o.images ?? [];
-    if (images.length) {
+    if (inject || images.length) {
       args.push('--input-format', 'stream-json');
-      stdin =
-        JSON.stringify({
-          type: 'user',
-          message: {
-            role: 'user',
-            content: [
-              { type: 'text', text: o.prompt },
-              ...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.base64 } })),
-            ],
-          },
-        }) + '\n';
+      if (inject) args.push('--replay-user-messages');
+      stdin = claude.userLine(o.prompt, images, inject ? crypto.randomUUID() : undefined);
     }
-    return { args, env: { MCP_TOOL_TIMEOUT: '600000' }, files, stdin, imageDropped: false };
+    return { args, env: { MCP_TOOL_TIMEOUT: '600000' }, files, stdin, imageDropped: false, inject };
+  },
+
+  // One stream-json input line: text block first, then one base64 image block per image.
+  // Text that starts with '/' would run as a CLI command and never reach the model (probed 2026-12-26, 2.1.341).
+  userLine(text, images = [], uuid) {
+    const plain = /^\s*\//.test(text) ? `使用者訊息：\n${text}` : text;
+    return (
+      JSON.stringify({
+        type: 'user',
+        ...(uuid ? { uuid } : {}),
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: plain },
+            ...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mediaType, data: im.base64 } })),
+          ],
+        },
+      }) + '\n'
+    );
   },
 
   newState(o) {
@@ -329,6 +341,10 @@ const claude = {
           out.push({ type: 'textDelta', text: c.text }); // fallback when no partial deltas arrived
         }
       }
+      return out;
+    }
+    if (obj.type === 'user' && obj.isReplay === true && typeof obj.uuid === 'string') {
+      out.push({ type: 'replay', uuid: obj.uuid }); // the model now has the input line with this uuid
       return out;
     }
     if (obj.type === 'result') {

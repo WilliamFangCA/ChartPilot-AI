@@ -1,7 +1,7 @@
 // Mock `claude` CLI for tests: checks the flags the helper must pass, then plays a scenario.
 import fs from 'node:fs';
 import path from 'node:path';
-import { SCENARIO, CALLS, log, readStdin, envReport, McpClient, sampleArgs, hang } from './common.mjs';
+import { SCENARIO, CALLS, log, readStdin, lineReader, envReport, McpClient, sampleArgs, hang } from './common.mjs';
 
 const argv = process.argv.slice(2);
 if (argv.includes('--version')) {
@@ -38,12 +38,22 @@ if (wantTools) {
   need(!has('--allowedTools'), 'no --allowedTools in one-shot');
 }
 
-let prompt = await readStdin();
-// --input-format stream-json: stdin is ONE user-message JSON line (text block, then image blocks)
+// Turns with tools: --replay-user-messages, stdin stays open and each line is echoed once "the model has it".
+const replaying = has('--replay-user-messages');
+need(replaying === has('--allowedTools'), '--replay-user-messages exactly in turns with tools');
+if (replaying) need(val('--input-format') === 'stream-json', '--input-format stream-json with --replay-user-messages');
+const lines = replaying ? lineReader() : null;
+let prompt = replaying ? await lines.next() : await readStdin();
+// --input-format stream-json: a user-message JSON line (text block, then image blocks)
 let imageBlocks = 0;
+let firstLine = null;
 if (val('--input-format') === 'stream-json') {
   try {
     const m = JSON.parse(prompt);
+    if (replaying) {
+      need(typeof m.uuid === 'string' && m.uuid.length > 0, 'first line has a uuid');
+      firstLine = m;
+    }
     need(m.type === 'user' && m.message?.role === 'user' && Array.isArray(m.message.content), 'stream-json user message');
     const blocks = m.message?.content ?? [];
     need(blocks[0]?.type === 'text', 'first block is text');
@@ -56,9 +66,12 @@ if (val('--input-format') === 'stream-json') {
   }
 }
 let mcp = null;
+const INJECTS = Number(process.env.CHARTPILOT_MOCK_INJECTS || 1);
 const entry = { event: 'start', vendor: 'claude', pid: process.pid, cwd: process.cwd(), argv, env: envReport(), problems, promptLen: prompt.length, imageBlocks };
 
-const init = (status) =>
+const echo = (line, content = line.message.content) =>
+  out({ type: 'user', message: { role: 'user', content }, session_id: 's1', parent_tool_use_id: null, uuid: line.uuid, isReplay: true });
+const init = (status) => {
   out({
     type: 'system',
     subtype: 'init',
@@ -66,6 +79,9 @@ const init = (status) =>
     tools: status === 'connected' ? ['mcp__chartpilot__x'] : [],
     mcp_servers: wantTools ? [{ name: 'chartpilot', status }] : [],
   });
+  if (firstLine) echo(firstLine);
+  firstLine = null;
+};
 const result = (o) =>
   out({ type: 'result', subtype: 'success', is_error: false, api_error_status: null, result: '', session_id: 's1', usage: { input_tokens: 10, output_tokens: 5 }, ...o });
 const delta = (text, kind = 'text') =>
@@ -117,6 +133,61 @@ switch (SCENARIO) {
     delta(` (${path.basename(process.cwd())})`);
     result({ result: 'OK' });
     break;
+  // inject-*: wait for CHARTPILOT_MOCK_INJECTS more input lines, then answer the way the real CLI does.
+  case 'inject-tool': // the lines arrive while the tool runs: taken into the same answer
+  case 'inject-text': // the lines arrive while the answer streams: result, echo, second answer, second result
+  case 'inject-noreplay':
+  case 'inject-error':
+  case 'inject-crash':
+  case 'inject-exit0':
+  case 'inject-hang': {
+    const { tools } = await mcp.handshake();
+    init('connected');
+    msgStart();
+    if (SCENARIO === 'inject-tool') await mcp.call(tools[0].name, sampleArgs(tools[0], 0));
+    else delta('first answer');
+    const got = [];
+    for (let i = 0; i < INJECTS; i++) got.push(JSON.parse(await lines.next()));
+    const textOf = (l) => l.message.content.find((b) => b.type === 'text')?.text ?? '';
+    log({
+      event: 'injects',
+      lines: got.map((l) => ({ uuid: l.uuid, text: textOf(l), images: l.message.content.filter((b) => b.type === 'image').length })),
+    });
+    const heard = got.map(textOf).join('|');
+    if (SCENARIO === 'inject-tool') {
+      got.forEach((l) => echo(l));
+      delta(`final:${heard}`);
+      result({ result: 'done' });
+    } else {
+      result({ result: 'first answer' });
+      if (SCENARIO === 'inject-noreplay') hang();
+      else if (SCENARIO === 'inject-exit0') process.exit(0);
+      else if (SCENARIO === 'inject-crash') {
+        process.stderr.write('mock: crashed after the first result\n');
+        process.exit(1);
+      } else {
+        // like the real CLI: every uuid is echoed; the last echo carries the merged content
+        got.slice(0, -1).forEach((l) => echo(l));
+        echo(got.at(-1), got.flatMap((l) => l.message.content));
+        init('connected');
+        msgStart();
+        if (SCENARIO === 'inject-hang') {
+          delta('second started');
+          hang();
+        } else if (SCENARIO === 'inject-error') {
+          result({ is_error: true, api_error_status: 429, result: 'Claude usage limit reached.' });
+        } else {
+          delta(`second:${heard}`);
+          result({ result: 'second', usage: { input_tokens: 20, output_tokens: 7 } });
+        }
+      }
+    }
+    if (SCENARIO !== 'inject-noreplay' && SCENARIO !== 'inject-hang') {
+      await lines.next(); // like the real CLI: exits only after stdin ends
+      process.exit(0);
+    }
+    break;
+  }
   case 'bash':
     init('connected');
     out({ type: 'assistant', message: { id: 'm2', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dir' } }] } });

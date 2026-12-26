@@ -274,11 +274,19 @@ export function runBacktest(rawBars, rawSpec) {
   if (norm.error) return { error: norm.error };
   const spec = norm.spec;
   const bars = cleanBars(rawBars);
+  if (bars.length < 3) return { trades: [], spec, bars: bars.length };
+  return runBacktestOnSignals(bars, buildSignals(bars, spec.entry), spec);
+}
+
+/**
+ * 以「已算好的訊號」執行回測主體（供調參模組用外部指標訊號重用）。
+ * bars 需為已清理的 K 線；sig[i] 真值＝第 i 根收盤時訊號成立；spec 為已 normalizeSpec 的 spec（取 .stop/.target/.side/.maxBars）。
+ * 回傳 { trades, spec, bars }。
+ */
+export function runBacktestOnSignals(bars, sig, spec) {
   const n = bars.length;
   const trades = [];
   if (n < 3) return { trades, spec, bars: n };
-
-  const sig = buildSignals(bars, spec.entry);
   const needAtr = spec.stop.type === 'atr' || spec.target.type === 'atr';
   const atr = needAtr ? atrSeries(bars, 14, false) : null;
   const long = spec.side === 'long';

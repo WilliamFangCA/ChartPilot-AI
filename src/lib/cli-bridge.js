@@ -203,6 +203,7 @@ export function runCliToolLoop({
   onToolStart,
   onToolEnd,
   takeInjected,
+  liveInject, // 執行中插入通道（inject-queue.js 的 createLiveInject）
 }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -262,12 +263,20 @@ export function runCliToolLoop({
       if (finished) return;
       finished = true;
       signal?.removeEventListener?.('abort', onAbort);
+      liveInject?.close(); // 沒確認的補充指令留在佇列，由側邊欄處理
       if (ok) resolve(outcome);
       else reject(outcome);
     }
     const fail = (err) => {
       finish(err, false);
       closePort();
+    };
+
+    // 把一則補充指令送給執行中的 CLI（helper 寫進 CLI 的 stdin，讀到後回 injected）
+    const sendInject = (item) => {
+      const itemImages = (item.images || []).map(parseDataUrl).filter(Boolean);
+      if (!item.text && !itemImages.length) return false;
+      return post({ v: 1, type: 'inject', turnId, id: item.id, text: item.text, ...(itemImages.length ? { images: itemImages } : {}) });
     };
 
     const emitText = (s) => {
@@ -295,6 +304,12 @@ export function runCliToolLoop({
       switch (msg.type) {
         case 'ready':
           onPhase?.('AI 思考中');
+          // 舊版 helper、codex、agy 不帶 inject：絕不送 inject，維持本輪結束後送出
+          if (msg.inject === true) liveInject?.attach(sendInject);
+          else liveInject?.close();
+          break;
+        case 'injected':
+          liveInject?.confirm(msg.id);
           break;
         case 'textDelta': {
           const delta = String(msg.text ?? '');
