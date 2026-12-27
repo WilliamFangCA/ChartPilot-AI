@@ -579,6 +579,19 @@ async function runAnalysisTool(name, args, execOnChart) {
   }
 }
 
+/** tune_inputs 的 rule_set 裡一個條件 */
+function conditionSchema() {
+  return {
+    type: 'object',
+    properties: {
+      plot: { type: 'string', description: 'plot 名稱' },
+      op: { type: 'string', enum: ['cross_above', 'cross_below', 'gt', 'lt', 'nonzero'] },
+      ref: { type: 'string', description: '另一個 plot 名稱或數字；nonzero 不需要' },
+    },
+    required: ['plot', 'op'],
+  };
+}
+
 export const PINE_TOOLS = [
   STUDY_HISTORY_TOOL,
   CHART_SCREENSHOT_TOOL,
@@ -619,7 +632,10 @@ export const PINE_TOOLS = [
       '自動調參：在目前圖表上逐一試指標／策略的參數組合並評分，前 70% 資料（樣本內）挑選、後 30%（樣本外）驗證。' +
       '最多 30 次試驗、3 分鐘、4 個參數。結束時一定還原原始設定；只有使用者明確要求套用時才帶 apply:true' +
       '（且勝出組合通過驗證、沒有過度擬合警訊才會套用）。回覆時要說明樣本內外成績、交易數、過度擬合警訊與圖表目前是哪組設定。' +
-      '預設用策略成交評分（mode strategy）；指標用 mode signals，需給 rule、stop、target。',
+      '預設用策略成交評分（mode strategy）；指標用 mode signals，需給 rule 或 rule_set，加上 stop、target。' +
+      '使用者講了目標（例如勝率至少 60%、回撤不超過 10%）才帶 targets；講了偏好（獲利／低回撤／勝率）才帶 preset；' +
+      '進場要多個條件時用 rule_set。method 平常不用給。沒有任何方法能保證勝率或獲利：' +
+      '沒達到的目標要如實回報（看 misses_IS、misses_OOS、closest），不要說成有達到。',
     parameters: {
       type: 'object',
       properties: {
@@ -639,6 +655,41 @@ export const PINE_TOOLS = [
           },
           required: ['plot', 'op', 'side'],
         },
+        rule_set: {
+          type: 'object',
+          description:
+            'signals 模式的多條件規則，有給就不看 rule。long 做多、short 做空（可只給一邊）；同一邊最多 4 個條件，' +
+            '要全部成立，只在開始成立的那根進場',
+          properties: {
+            long: { type: 'array', items: conditionSchema() },
+            short: { type: 'array', items: conditionSchema() },
+          },
+        },
+        targets: {
+          type: 'object',
+          description: '使用者的目標（和停利用的 target 不同），只給使用者講到的項目',
+          properties: {
+            winRate: { type: 'number', description: '最低勝率 %' },
+            net: { type: 'number', description: '最低淨利（strategy：%；signals：R）' },
+            pf: { type: 'number', description: '最低獲利因子' },
+            maxDd: { type: 'number', description: '最大回撤上限（單位同 net）' },
+            minTrades: { type: 'integer', description: '樣本內最少交易數' },
+          },
+        },
+        preset: {
+          type: 'string',
+          enum: ['balanced', 'profit', 'lowdd', 'winrate'],
+          description: '評分偏好：balanced 均衡（預設）、profit 重獲利、lowdd 重低回撤、winrate 重勝率',
+        },
+        method: {
+          type: 'string',
+          enum: ['grid', 'montecarlo', 'cnn', 'rnn', 'bayes', 'gbdt', 'cmaes', 'ga', 'de', 'pso', 'adam', 'lbfgs', 'lp', 'convex', 'transformer', 'rl', 'auto'],
+          description:
+            '搜尋方式：grid 格點（預設）、auto 多種輪流（使用者沒指定時建議用）、bayes 貝氏、cnn／rnn 小型神經網路、gbdt 梯度提升樹、' +
+            'montecarlo 隨機抽樣、cmaes、ga 遺傳、de 差分進化、pso 粒子群、' +
+            'convex 凸最佳化、lbfgs、adam、lp 線性規劃（先用試過的成績擬合公式再求解）、' +
+            'transformer、rl 強化學習（事先用模擬成績訓練好）',
+        },
         stop: {
           type: 'object',
           properties: { type: { type: 'string', enum: ['atr', 'pct', 'points'] }, value: { type: 'number' } },
@@ -647,9 +698,17 @@ export const PINE_TOOLS = [
           type: 'object',
           properties: { type: { type: 'string', enum: ['rr', 'atr', 'pct', 'points'] }, value: { type: 'number' } },
         },
+        symbols: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '要一起驗證的其他商品，例如 ["BINANCE:ETHUSDT"]；連同圖表目前的商品最多 5 個。使用者要求多商品時才給：' +
+            '每次試驗都要切換圖表逐一重算，n 個商品約花 n 倍時間，3 分鐘內能試的組合會少很多。結束後會切回原本的商品',
+        },
         max_bars: { type: 'integer', description: 'signals 模式最長持倉 K 棒數' },
         max_trials: { type: 'integer', minimum: 1, maximum: 30 },
         max_minutes: { type: 'number', description: '上限 3' },
+        initial_capital: { type: 'number', description: '策略「屬性」裡的起始資金。使用者有說才填；沒填會從回測報告讀取' },
         apply: { type: 'boolean', description: '使用者明確要求套用最佳組合時才給 true' },
       },
     },

@@ -236,6 +236,7 @@
       const slowTools = new Set([
         'save_ai_drawings_to_tv_cloud', 'restore_ai_drawings',
         'create_shape', 'create_multipoint_shape', 'draw_fib', 'draw_position', 'draw_batch',
+        'pine_save', 'load_pine', 'pine_add_to_chart', // 要等 TradingView 存檔、開新腳本
       ]);
       callBridge(msg.tool, msg.params || {}, slowTools.has(msg.tool) ? 90000 : 22000)
         .then((res) => sendResponse({ ok: true, status: 'ok', result: res }))

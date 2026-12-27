@@ -5,7 +5,7 @@
  *   Pine 模式回合成功寫入程式碼（pine_set_script / pine_edit_script）
  *   → 讀編輯器程式碼並存一個本機版本 → 讀編譯錯誤
  *   → 有錯：自動送出「修正編譯錯誤」回合
- *   → 無錯：按「加到圖表／更新圖表」→ 等圖表繪製 → 再查一次錯誤（使用者開啟自動儲存時，此時才 pine_save）
+ *   → 無錯：pine_save 存檔（設定可關閉）→ 按「加到圖表／更新圖表」→ 等圖表繪製 → 再查一次錯誤
  *     → 截圖（AI 可在上一則回覆最後用 `TIMEFRAMES: 15,60,240` 指定最多 3 個時框，截完會切回使用者原時框）
  *     → 自動送出「截圖比對」回合，AI 判斷正確就回覆 [PINE_OK]，否則直接用工具改程式碼 → 下一輪。
  *   最多 PINE_LOOP_MAX_ROUNDS 輪自動回合；最後一輪若又改了程式碼且編譯無錯，再做一次只判斷、不修正的
@@ -315,17 +315,20 @@ export function describeSaveResult(save) {
   if (!save || typeof save !== 'object') return '自動儲存：未執行。';
   if (save.saved) {
     const name = save.name ? `「${String(save.name).slice(0, 80)}」` : '';
+    if (save.from) return `自動儲存：這是另一支腳本，已另存成新腳本${name}；原本的「${String(save.from).slice(0, 80)}」沒有更動。`;
     return `自動儲存：已把腳本${name}儲存到 TradingView。`;
   }
+  if (save.missing) return `自動儲存：未儲存。${String(save.reason || '').slice(0, 200)}。`;
   const why = save.reason ? `（${String(save.reason).slice(0, 120)}）` : '';
+  if (save.blocked) return `自動儲存：未儲存${why}。請不要直接按 Ctrl+S，會蓋掉原本那支腳本；請先用腳本選單的「建立副本」另存。`;
   return `自動儲存：這次未能儲存到 TradingView${why}，程式碼仍在編輯器中，請使用者手動按 Ctrl+S。`;
 }
 
-/** 新腳本（從未存過）的自動名稱：ChartPilot-<商品>-<YYYYMMDD-HHmm> */
+/** 新腳本（從未存過）的自動名稱：ChartPilot-<商品>-<YYYYMMDD-HHmmss> */
 export function autoScriptName(symbol, now = Date.now()) {
   const d = new Date(Number(now) || 0);
   const p2 = (n) => String(n).padStart(2, '0');
-  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const raw = String(symbol || '');
   const sym = (raw.includes(':') ? raw.split(':').pop() : raw).replace(/[^A-Za-z0-9_.-]+/g, '').slice(0, 24) || 'CHART';
   return `ChartPilot-${sym.toUpperCase()}-${stamp}`;
@@ -390,7 +393,7 @@ export function decideAfterTurn(state, turn = {}) {
  * 讀完編譯錯誤之後的下一步（純函式，回傳新狀態）。
  * 已達上限（第 maxRounds 輪的程式碼）：有錯 → 停止（附錯誤摘要）；無錯 → 最後一次截圖判斷
  * （reason 'final-judge'，state.finalJudge = true，不會再送修正回合）。
- * `save:true` = 這一輪零編譯錯誤，使用者開啟自動儲存時可存檔（加到圖表後再查無錯才存）（只有 'judge' 會帶；有錯的輪次不存）。
+ * `save:true` = 這一輪零編譯錯誤，自動儲存開啟時先存檔再加到圖表（未存的舊腳本直接加會跳出確認視窗）（只有 'judge' 會帶；有錯的輪次不存）。
  * @returns {{state:object, action:'fix-errors'|'judge'|'stop', reason:string, detail?:string, save?:boolean}}
  */
 export function decideAfterCheck(state, { errors } = {}) {

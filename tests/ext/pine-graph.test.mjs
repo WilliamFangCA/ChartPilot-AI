@@ -64,7 +64,7 @@ test('paging: follows next_start_line and sends the whole script on one new port
   const ports = helper((m, p) => p.emit(result(m)));
   const out = await run({}, c.exec);
   assert.equal(out.status, 'ok');
-  assert.deepEqual(c.calls.map((x) => x.params), [{}, { start_line: 3 }, { start_line: 5 }]);
+  assert.deepEqual(c.calls.map((x) => x.params), [{ internal: true }, { internal: true, start_line: 3 }, { internal: true, start_line: 5 }]);
   assert.equal(ports.length, 1);
   assert.equal(ports[0].name, 'com.chartpilot.helper');
   const sent = ports[0].sent[0];

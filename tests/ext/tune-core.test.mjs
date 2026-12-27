@@ -592,3 +592,22 @@ test('float inputs without a step get usable levels when the range is narrowed',
     for (const x of got) assert.ok(x >= min && x <= max && Math.abs(x) <= Math.abs(v) * 3.5, JSON.stringify([v, got]));
   }
 });
+
+test('split: a trade that is still open at the split belongs to neither side', () => {
+  const tr = [
+    { entryTime: 0, exitTime: 100 }, { entryTime: 400, exitTime: 700 }, { entryTime: 500, exitTime: 900 }, { entryTime: 800, exitTime: 950 },
+  ];
+  const s = SC.splitTradesByTime(tr, 1000, 0.7);
+  assert.deepEqual([s.splitTime, s.is, s.oos], [700, [tr[0], tr[1]], [tr[3]]]);
+});
+
+test('overfit: the same performance over a shorter out-of-sample period is no warning', () => {
+  const seg = (net, pf = 1.5) => ({ score: SC.scoreSegment({ trades: 40, pf, net, dd: 5, winRate: 50 }), n: 40, pf, net, dd: 5 });
+  const base = { values: { a: 1 }, is: seg(2), oos: seg(1) };
+  const pick = (oos, opts) => SE.select([{ values: { a: 2 }, is: seg(28), oos }], base, opts).overfit;
+  assert.equal(pick(seg(12), {}), true); // the raw totals alone would warn
+  assert.equal(pick(seg(12), { isRatio: 0.7 }), false); // 12 % in 30 % of the time = 28 % in 70 %
+  assert.equal(pick(seg(3), { isRatio: 0.7 }), true);
+  assert.equal(pick(seg(12, 0.9), { isRatio: 0.7 }), true);
+  assert.equal(pick(seg(12), { isRatio: 0.7, scoreWeights: { pf: 1, net: 0, dd: 0 } }), true); // no net in the score: nothing to scale
+});

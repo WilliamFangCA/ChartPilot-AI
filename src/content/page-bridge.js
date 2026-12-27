@@ -184,8 +184,13 @@
         } else if (domOpen) {
           state.is_read_only = false;
         }
-        const titleEl = dlg.querySelector('[class*="title"], [data-qa-id*="title"]');
-        if (titleEl) state.script_name = (titleEl.textContent || '').trim() || null;
+        // 新版面板的第一個 title 是面板標題「Pine編輯器」（每支腳本都一樣），腳本名稱在 pine-script-title-button 裡
+        const titleEl =
+          dlg.querySelector('[data-qa-id="pine-script-title-button"] h2') ||
+          dlg.querySelector('[data-qa-id="pine-script-title-button"]') ||
+          dlg.querySelector('[class*="title"], [data-qa-id*="title"]');
+        const nm = titleEl ? (titleEl.textContent || '').trim() : '';
+        state.script_name = nm && !/^pine\s*(script\s*)?(editor|編輯器|编辑器)$/i.test(nm) ? nm : null;
       }
     } catch (_) {}
     return state;
@@ -210,56 +215,173 @@
     const m = /^[ \t]*(?:indicator|strategy|library)\s*\(\s*(?:title\s*=\s*)?(["'])((?:\\.|(?!\1).)*)\1/m.exec(normCode(code));
     return m ? m[2].trim() : '';
   }
-  const RE_GENERIC_TITLE = /^(my |untitled|unnamed|我的|未命名|無標題|无标题)/i; // 很多腳本共用的預設名稱，不能當作同一支的證據
-  /** 空白或 TradingView 新腳本範本：蓋掉它不會損失任何東西 */
-  function isBlankScript(code) {
+  // 很多腳本共用的預設名稱，不能當作同一支的證據（整個標題相符才算；「My Gold Scalper」是使用者自己取的名字）
+  const RE_GENERIC_TITLE = /^((my|untitled|unnamed)( (script|strategy|library|indicator|study))?|(我的|未命名|無標題|无标题)(的)?(腳本|脚本|指標|指标|策略|程式庫|库)?)$/i;
+  /** 面板顯示「未命名腳本」：通常是從沒存過的草稿（使用者也可能真的這樣命名，所以只搭配空白內容使用） */
+  function isDraftName(name) {
+    return /^(untitled( script)?|unnamed( script)?|未命名(腳本|脚本|的腳本|的脚本)?|無標題(腳本)?|无标题(脚本)?)$/i.test(String(name || '').trim());
+  }
+  /** 全新的腳本（空白或 TradingView 範本）：蓋掉它不會損失任何東西。已命名的腳本被清空不算，存檔仍會蓋掉它的雲端版本 */
+  function isBlankScript(code, name) {
     const lines = normCode(code).split('\n').filter((l) => l.trim() && !l.trim().startsWith('//'));
-    return lines.length === 0 || (lines.length <= 4 && /^(my script|my strategy|untitled|我的腳本|我的脚本)/i.test(declaredTitle(code)));
+    if (lines.length && !(lines.length <= 4 && /^(my (script|strategy|library)|untitled( script)?|我的(腳本|脚本|策略))$/i.test(declaredTitle(code)))) return false;
+    return name ? isDraftName(name) : lines.length > 0;
   }
   /** 編輯器目前的內容是否仍是追蹤中的那支腳本（使用者可能手動改過，或換開別的腳本） */
   function isTrackedScript(t, current, name) {
     if (!t) return false;
     if (normCode(current) === t.last) return true;
-    if (name && t.name) return name === t.name;
-    const title = declaredTitle(current);
-    return Boolean(title) && title === declaredTitle(t.last);
+    if (name && t.name && !(isDraftName(name) && isDraftName(t.name))) return name === t.name; // 「未命名腳本」每支新腳本都一樣，不能當證據
+    const title = titleKey(current);
+    return Boolean(title) && title === titleKey(t.last);
   }
   function currentScriptName() {
     try { return pineEditorState().script_name || ''; } catch (_) { return ''; }
   }
-  function isMostlyRewritten(prev, next) {
-    const lines = (s) => normCode(s).split('\n').map((l) => l.trim()).filter(Boolean);
+  /** 比對用的標題：去掉結尾的版本號（要有 v，「EMA 50」和「EMA 200」是兩支）；預設名稱很多腳本共用，視為沒有標題 */
+  function titleKey(code) {
+    const title = declaredTitle(code);
+    return RE_GENERIC_TITLE.test(title) ? '' : title.replace(/[\s_-]*\(?\bv(er(sion)?)?\.?\s*\d+(\.\d+)*\)?$/i, '').trim().toLowerCase() || title.toLowerCase();
+  }
+  /** prev 的程式行（不含註解與版本行）有多少比例還在 next 裡 */
+  function keptRatio(prev, next) {
+    const lines = (s) => normCode(s).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//') && !/^(indicator|strategy|library|study)\s*\(/.test(l));
     const a = lines(prev);
     const kept = new Set(lines(next));
-    return a.length > 0 && a.filter((l) => kept.has(l)).length < a.length / 2;
+    return a.length ? a.filter((l) => kept.has(l)).length / a.length : 0;
   }
-  /** edit：局部修改（同一支腳本，標題改了也算）；否則是整支換掉 */
+  /**
+   * next 是不是同一支腳本的改版。判斷錯成「不同」只會多出一支新腳本；錯成「相同」會蓋掉使用者的腳本，所以從嚴：
+   * 標題和使用者原本的相同，且保留上一版六成以上的行（很多腳本都叫「RSI」，光標題相同不算；AI 自己建立的腳本或局部修改，三成就夠）；標題改了或沒有標題，就要看使用者原本的內容（origin，存檔後也不變）還留多少。
+   */
+  function isSameScript(t, next, edit) {
+    if (normCode(next) === t.base) return true;
+    const a = titleKey(t.origin);
+    const b = titleKey(next);
+    if (a && a === b) return keptRatio(t.base, next) >= (t.mine || edit ? 0.3 : 0.6); // 只和上一版比：短腳本改幾輪後，和最初的版本本來就差很多
+    if (!a && !b) return keptRatio(t.base, next) >= (t.mine ? 0.3 : edit ? 0.5 : 0.6); // 都是預設標題：同樣只和上一版比
+    if (edit || (b && b === titleKey(t.base))) return keptRatio(t.origin, next) >= 0.5;
+    return (!a || !b) && keptRatio(t.origin, next) >= 0.7;
+  }
+  const squeeze = (l) => l.replace(/\s+/g, '');
+  /** 程式碼的各行；鍵去掉所有空白，AI 重新排版不算改掉 */
+  const lineMap = (code) => new Map(normCode(code).split('\n').map((l) => [squeeze(l), l.trim()]).filter(([k]) => k.length > 1));
+  /** AI 用工具讀過的行：之後改掉或拿掉它，是看過才決定的 */
+  function markSeen(code) {
+    const seen = window.__cp_pine_seen || (window.__cp_pine_seen = new Set());
+    for (const k of lineMap(code).keys()) seen.add(k);
+  }
+  /** edit：局部修改；否則是整支換掉 */
   function trackWrite(prev, next, edit) {
-    const isEdit = edit && !isMostlyRewritten(prev, next); // 用局部修改換掉大半內容，等於換了一支腳本
     const name = currentScriptName();
     let t = window.__cp_pine_track;
-    if (!isTrackedScript(t, prev, name)) t = { base: normCode(prev), foreign: false };
-    if (isEdit) {
-      if (!t.foreign) t = { ...t, base: normCode(next) };
-    } else {
-      const title = declaredTitle(t.base);
-      const same = normCode(next) === t.base || (title && !RE_GENERIC_TITLE.test(title) && title === declaredTitle(next));
-      t = { ...t, foreign: !same && !isBlankScript(t.base) };
+    // 使用者已把同一段程式碼另存／建立副本（名稱變了）：現在開著的是另一支，重新開始追蹤
+    const moved = t && t.name && name && name !== t.name;
+    const now = normCode(prev);
+    // 復原（Ctrl+Z）只退回 AI 更早寫的那一版：還是 AI 的程式碼，不是原本那支
+    if (t && t.foreign && (t.ai || []).includes(now) && saveButtonState() !== 'saved') t = { ...t, last: now };
+    // AI 的程式碼蓋上去後，使用者又把原本那支放回來了（例如 Ctrl+Z）：重新開始追蹤
+    const wentBack = t && t.foreign && now !== t.last && (now === normCode(t.raw) || (isSameScript({ ...t, mine: true }, prev, false) && [t.last, ...(t.ai || [])].every((a) => keptRatio(t.base, prev) > keptRatio(a, prev))));
+    // hand：使用者手動加上、還沒存檔、AI 也沒讀過的行
+    const seen = window.__cp_pine_seen || new Set();
+    window.__cp_pine_seen = null;
+    if (window.__cp_pine_watch) Object.assign(window.__cp_pine_watch, { unsaved: false, sent: null }); // 剛寫入時按鈕還是舊狀態
+    const isSaved = saveButtonState() === 'saved' && !(t && t.racing);
+    const nowLines = lineMap(prev);
+    const nextLines = lineMap(next);
+    let hand = (t && t.hand) || [];
+    if (t && now !== t.last) {
+      const last = lineMap(t.last);
+      hand = hand.filter((l) => nowLines.has(squeeze(l)) || !last.has(squeeze(l))); // 他自己又刪掉的不算
+      for (const [k, l] of nowLines) if (!last.has(k)) hand.push(l);
     }
-    window.__cp_pine_track = { ...t, last: normCode(next), name };
+    if (isSaved) hand = [];
+    if (!moved && !wentBack && isTrackedScript(t, prev, name) && now !== t.last) {
+      // 上次寫入後使用者自己改過
+      const saved = isSaved;
+      if (t.foreign) {
+        // 改的是 AI 那份（還沒存）：原本那支沒有變。AI 接著改同一份就保留；換成別的內容，使用者打的字就會不見
+        const kept = isSameScript({ base: now, origin: now, mine: true }, next, edit);
+        if (!saved && !kept) t = { ...t, dirty: true, why: '你在 AI 寫的程式碼上手動改過，還沒儲存' };
+        if (saved) t = null; // 使用者自己把它存進去了：現在這份就是雲端版本，重新開始追蹤
+      } else if (t.fresh && !saved && !isBlankScript(prev, name)) {
+        // 還沒存過的 AI 草稿被使用者改過：不再是可以隨意換掉的空白腳本
+        t = { ...t, raw: String(prev || ''), base: now, origin: now, fresh: false, mine: true, dirty: true, why: '你在還沒儲存的草稿上手動改過' };
+      } else {
+        // 存好了就是新的還原點，沒存就不能替他丟掉
+        t = { ...t, dirty: !saved, why: !saved && t.mine && !t.saved ? '你在還沒儲存的草稿上手動改過' : '', ...(saved && { raw: String(prev || '') }), ...(!t.fresh && { base: now }) };
+      }
+    }
+    if (moved || wentBack || !isTrackedScript(t, prev, name)) {
+      t = { raw: String(prev || ''), base: normCode(prev), origin: normCode(prev), fresh: isBlankScript(prev, name), dirty: saveButtonState() === 'unsaved', foreign: false };
+      hand = t.dirty && !t.fresh ? [...nowLines.values()] : [];
+    }
+    // 局部修改拿掉的行，AI 一定看過（要附上原文才改得到）
+    hand = hand.filter((l) => !seen.has(squeeze(l)) && !(edit && nowLines.has(squeeze(l)) && !nextLines.has(squeeze(l))));
+    const missing = hand.find((l) => !nextLines.has(squeeze(l))) || '';
+    const same = t.fresh || (t.foreign && edit ? normCode(next) === t.base : isSameScript(t, next, edit));
+    if (!same && missing && t.foreign && !t.dirty) t = { ...t, dirty: true, why: '你在 AI 寫的程式碼上手動改過，還沒儲存' };
+    window.__cp_pine_track = { ...t, hand, missing, foreign: !same, ai: same ? [] : [...(t.ai || []), normCode(next)].slice(-6), base: same && !t.fresh ? normCode(next) : t.base, last: normCode(next), name };
+  }
+  /** AI 的程式碼沒有放進編輯器，而且使用者還停在同一支腳本（他自己存好、或開了別支之後就不再擋） */
+  function isLost(t, current, name) {
+    if (!t || !t.lost || normCode(current) === t.last) return false;
+    if (t.name && name && name !== t.name) return false;
+    return !(saveButtonState() === 'saved' && normCode(current) !== normCode(t.raw));
+  }
+  /** 是使用者自己的腳本沒錯，但 AI 的新版漏掉他還沒存的內容 */
+  function isMissing(t, current) {
+    return Boolean(t && !t.foreign && t.missing && !lineMap(current).has(squeeze(t.missing)));
   }
   /** 可以自動儲存回傳 ''，否則回傳原因 */
   function autoSaveBlockReason(current) {
     const t = window.__cp_pine_track;
-    if (!isTrackedScript(t, current, currentScriptName())) return '無法確認編輯器裡是 AI 剛寫入的腳本，為避免覆蓋其他腳本，未自動儲存';
-    if (!t.foreign) return '';
-    const title = declaredTitle(t.base);
-    return `編輯器原本開著另一支腳本${title ? `「${title.slice(0, 40)}」` : ''}，為避免覆蓋它的雲端版本，未自動儲存；請用「建立副本」或新腳本另存`;
+    const name = currentScriptName();
+    if (isLost(t, current, name)) return 'AI 的程式碼沒有放進編輯器（可從「版本紀錄」載入），編輯器裡是你原本的腳本';
+    if (!isTrackedScript(t, current, name)) return '無法確認編輯器裡是 AI 剛寫入的腳本，為避免覆蓋其他腳本，未自動儲存';
+    if (t.name && name && name !== t.name) return '';
+    if (!t.foreign) return isMissing(t, current) ? `AI 的新版少了你手動加上、還沒儲存的內容（「${t.missing.slice(0, 40)}」）。要找回請在編輯器按 Ctrl+Z；不需要就自己按 Ctrl+S 儲存` : '';
+    const title = declaredTitle(t.origin) || t.name;
+    return `編輯器原本開著另一支腳本${title ? `「${title.slice(0, 40)}」` : ''}，直接儲存會覆蓋它，未自動儲存`;
+  }
+  /** 拒絕存檔後盯著儲存按鈕：使用者自己存好（未儲存 → 已儲存），就從那一版重新開始追蹤，不再重複拒絕 */
+  function watchSave() {
+    stopWatch();
+    const w = { unsaved: saveButtonState() === 'unsaved', sent: null, left: 12000 };
+    w.timer = setInterval(() => {
+      if (--w.left <= 0) return stopWatch();
+      const state = saveButtonState();
+      const ed = pineEditor();
+      if (state === 'unsaved') Object.assign(w, { unsaved: true, sent: null });
+      if (state === 'pending' && w.sent === null) Object.assign(w, { sent: ed && ed.getValue ? ed.getValue() : null, name: currentScriptName() }); // 正在存的內容
+      if (state !== 'saved' || !w.unsaved) return;
+      const shown = ed && ed.getValue ? ed.getValue() : '';
+      const name = currentScriptName();
+      const moved = w.sent !== null && w.name !== name && (!isDraftName(w.name) || keptRatio(normCode(w.sent), shown) < 0.5); // 存檔途中換到別支腳本
+      const code = moved || w.sent === null ? shown : w.sent;
+      const t = window.__cp_pine_track;
+      if (!code || isLost(t, code, name)) return;
+      const now = normCode(code);
+      window.__cp_pine_track = { raw: code, base: now, origin: now, mine: Boolean(t && t.mine && t.name === name), last: now, saved: now, name, fresh: false, dirty: false, foreign: false };
+      if (normCode(shown) === now) return stopWatch();
+      window.__cp_pine_track.racing = true; // 存檔途中又打了字：那幾行還沒存進去
+      Object.assign(w, { unsaved: false, sent: null });
+    }, 150);
+    if (w.timer && w.timer.unref) w.timer.unref();
+    window.__cp_pine_watch = w;
+  }
+  function stopWatch() {
+    if (window.__cp_pine_watch) clearInterval(window.__cp_pine_watch.timer);
+    window.__cp_pine_watch = null;
   }
   /** 存檔成功後，編輯器內容就是一支真正的雲端腳本，不再當作空白新腳本 */
   function trackSaved(current) {
     const t = window.__cp_pine_track;
-    if (t) window.__cp_pine_track = { ...t, base: normCode(current), last: normCode(current), name: currentScriptName(), foreign: false };
+    const code = normCode(current);
+    if (!t) return;
+    const name = currentScriptName();
+    const own = t.fresh || t.foreign || (t.name && name && name !== t.name); // AI 自己建立的腳本，或使用者另存的副本
+    window.__cp_pine_track = { raw: String(current || ''), base: code, origin: own ? code : t.origin, mine: Boolean(t.fresh || t.foreign || t.mine), last: code, saved: code, name, fresh: false, dirty: false, foreign: false };
   }
   // ── 防覆寫追蹤結束 ──
 
@@ -300,7 +422,9 @@
       const range = new monacoApi.Range(s, 1, en, endCol);
       ops.push({ range, text: e.text != null ? e.text : '', forceMoveMarkers: true });
     }
+    const prev = ed.getValue();
     ed.executeEdits('chartpilot-diff', ops);
+    try { trackWrite(prev, ed.getValue(), true); } catch (_) { window.__cp_pine_track = null; }
     return true;
   }
 
@@ -425,7 +549,9 @@
     await ensurePineOpen(6000);
     const ed = pineEditor();
     if (ed) {
-      return pineReadResult(ed.getValue() || '', p);
+      const out = pineReadResult(ed.getValue() || '', p);
+      if (out.code && !(p && p.internal)) markSeen(out.code); // internal：側邊欄自己讀的，AI 沒看到
+      return out;
     }
     const domLines = document.querySelectorAll('.monaco-editor .view-line');
     if (domLines.length > 0) {
@@ -711,11 +837,11 @@
 
     const before = currentEditorCode();
     const beforeState = pineEditorState();
-    const sig = code.trim().slice(0, 60);
 
     // 編輯器是空白／尚未改動的預設新建範本，或已經是同一段程式碼 → 直接寫入即可
-    const alreadyOurs = before.trim() && before.trim().slice(0, 60) === sig;
-    if (isUntouchedBlankTemplate(before, beforeState) || alreadyOurs) {
+    const alreadyOurs =
+      before.trim() && !(p && p.force_new) && declaredTitle(before) === declaredTitle(code) && isSameScript({ base: normCode(before), origin: normCode(before) }, code, false);
+    if (!(p && p.force_new) && (isUntouchedBlankTemplate(before, beforeState) || alreadyOurs)) {
       const r = await pineSetScript({ code });
       return r && r[BRIDGE_ERR_TAG]
         ? r
@@ -755,7 +881,10 @@
     // 安全閘：確認現在開著的是全新的空白範本才寫入，否則什麼都不寫
     const after = currentEditorCode();
     const st = pineEditorState();
-    const isFresh = switched && after !== before && countBodyLines(after) <= 12 && st.is_read_only !== true;
+    const draft = isDraftName(st.script_name) && !isDraftName(beforeState.script_name) && countBodyLines(after) <= 12;
+    // 只看「內容變了而且很短」不夠：使用者可能正好在原本的短腳本裡打字
+    const isFresh =
+      switched && after !== before && st.is_read_only !== true && (!st.script_name || isDraftName(st.script_name)) && (draft || isUntouchedBlankTemplate(after, st));
     if (!isFresh) {
       return bridgeError(
         false,
@@ -821,7 +950,7 @@
   // ── P3：Pine 編輯器的「加到圖表／更新圖表」按鈕（loop back 用；這個函式只點這顆按鈕，儲存另由 pine_save 處理）──
   // 不在 AI 工具清單內，只由側邊欄的自動檢查迴圈呼叫。
   const RE_ADD_TO_CHART =
-    /(add to chart|update on chart|加到圖表|加入圖表|添加到圖表|添加至圖表|新增到圖表|新增至圖表|在圖表上更新|更新圖表|加到图表|加入图表|添加到图表|添加至图表|在图表上更新|更新图表)/i;
+    /(add to chart|update on chart|圖表更新|图表更新|加到圖表|加入圖表|添加到圖表|添加至圖表|新增到圖表|新增至圖表|在圖表上更新|更新圖表|加到图表|加入图表|添加到图表|添加至图表|在图表上更新|更新图表)/i;
   const RE_NOT_ADD = /(remove|移除|刪除|删除|save|儲存|保存|存檔|存档|publish|發佈|发布)/i;
   const ADD_TO_CHART_SELECTORS = [
     '[data-qa-id="add-script-to-chart"]',
@@ -876,10 +1005,50 @@
     return null;
   }
 
-  async function pineAddToChart() {
+  async function pineAddToChart(p) {
     const openRes = await ensurePineOpen(6000);
     if (!openRes.opened) return { clicked: false, reason: 'Pine 編輯器未開啟' };
-    const found = findAddToChartButton();
+    // 剛放回 AI 的程式碼時按鈕可能還顯示「已儲存」：等它更新再判斷
+    if ((window.__cp_pine_track || {}).foreign && saveButtonState() === 'saved') await sleep(800);
+    const visible = (sel) => Array.from(document.querySelectorAll(sel)).find((e) => e.offsetParent !== null);
+    const ownButton = () => visible('[data-qa-id="add-script-to-chart"]');
+    const isUpdate = (b) => /update|更新/i.test(`${b.getAttribute('title') || ''} ${itemText(b)}`);
+    // 使用者自己開的新草稿（不是追蹤中的那支）：「新增到圖表」不會蓋掉任何腳本
+    const ownDraft = () => {
+      const ed = pineEditor();
+      const b = ownButton();
+      return Boolean(ed && b) && !isUpdate(b) && isDraftName(currentScriptName()) && !isTrackedScript(window.__cp_pine_track, ed.getValue(), currentScriptName());
+    };
+    // 已存過的腳本，TradingView 的「圖表更新」就是存檔：會蓋掉使用者另一支腳本時不能按
+    if (saveButtonState() !== 'saved' && (window.__cp_pine_track || saveButtonState() === 'unsaved') && !ownDraft()) {
+      const ed = pineEditor();
+      const blocked = autoSaveBlockReason(ed && ed.getValue ? ed.getValue() : '');
+      if (blocked) {
+        watchSave();
+        return { clicked: false, reason: blocked };
+      }
+    }
+    if ((window.__cp_pine_track || {}).lost) {
+      const ed = pineEditor();
+      const code = ed && ed.getValue ? ed.getValue() : '';
+      if (isLost(window.__cp_pine_track, code, currentScriptName())) return { clicked: false, reason: autoSaveBlockReason(code) };
+    }
+    if (p && p.no_save && saveButtonState() === 'unsaved' && (!isDraftName(currentScriptName()) || (ownButton() && isUpdate(ownButton())))) {
+      return { clicked: false, reason: '自動儲存已關閉，而這支腳本有未儲存的修改，更新圖表就會存檔；請使用者自行儲存並更新圖表' };
+    }
+    let found = findAddToChartButton();
+    // 剛存檔時按鈕會暫時換成轉圈或停用，最多等 8 秒
+    for (let i = 0; !found && i < 40; i++) {
+      const b = ownButton();
+      if (i >= 5 && !visible('[data-qa-id="pine-script-update-pending-button"]') && !(b && !isUpdate(b))) break;
+      await sleep(200);
+      found = findAddToChartButton();
+    }
+    // 腳本已在圖表上且剛存好：存檔時 TradingView 就已更新圖表。再按一次「圖表更新」只會得到「無需儲存」的錯誤狀態
+    const own = ownButton();
+    if (own && saveButtonState() === 'saved' && isUpdate(own)) {
+      return { clicked: true, label: '存檔時已更新圖表', via: 'saved' };
+    }
     if (!found) return { clicked: false, reason: '找不到「加到圖表／更新圖表」按鈕' };
     try {
       found.btn.click();
@@ -909,6 +1078,7 @@
   const RE_SAVE_LABEL = /(\bsave\b|儲存|保存|存檔|存档)/i;
   const RE_NOT_SAVE = /(save as|save a copy|copy|另存|儲存為|保存为|儲存副本|副本|version|版本|publish|發佈|发布|share|分享)/i;
   const SAVE_BUTTON_SELECTORS = [
+    '[data-qa-id="pine-script-save-button"]',
     '[data-qa-id="save-script"]',
     '[data-name="save-script"]',
     '[data-qa-id*="save-script" i]',
@@ -972,12 +1142,30 @@
   function pineSaveStatus() {
     let title = null;
     try { title = pineEditorState().script_name || null; } catch (_) {}
+    const button = saveButtonState();
+    if (button) return { dirty: button === 'pending' ? null : button === 'unsaved', title, button };
     let marker = false;
     for (const scope of addToChartScopes()) {
       try { if (scope.querySelector(SAVE_DIRTY_SELECTORS)) { marker = true; break; } } catch (_) {}
     }
     if (!marker && title && /(\*|●|\(unsaved\)|未儲存|未保存)\s*$/i.test(title)) marker = true;
     return { dirty: marker ? true : title ? false : null, title };
+  }
+
+  /**
+   * 新版 Pine 編輯器的儲存鈕本身就是狀態：可按＝unsaved、灰掉＝saved、轉圈＝pending。
+   * 找不到（舊版面，或儲存失敗時按鈕會消失）回傳 null。
+   */
+  function saveButtonState() {
+    const visible = (sel) => Array.from(document.querySelectorAll(sel)).find((e) => e.offsetParent !== null);
+    try {
+      if (visible('[data-qa-id="pine-script-save-pending-button"]')) return 'pending';
+      const btn = visible('[data-qa-id="pine-script-save-button"]');
+      if (!btn) return null;
+      return btn.disabled || btn.getAttribute('aria-disabled') === 'true' ? 'saved' : 'unsaved';
+    } catch (_) {
+      return null;
+    }
   }
 
   function savedToastText() {
@@ -993,7 +1181,7 @@
   /** 畫面上的「儲存／命名」對話框：可見、含文字輸入框、不是 Pine 編輯器本身 */
   // PURE-HELPERS-BEGIN（不依賴 DOM 以外的東西；tests/ext/pine-loop.test.mjs 會單獨載入這一段測試）
   const RE_SAVE_DIALOG_TEXT = /(save|script name|name your|儲存|保存|存檔|存档|名稱|名称|命名)/i;
-  const RE_FOREIGN_DIALOG_TEXT = /(alert|警報|警报|警示|提醒|watchlist|觀察清單|观察列表|template|範本|模板|layout|版面|佈局|布局|screener|篩選|筛选)/i;
+  const RE_FOREIGN_DIALOG_TEXT = /(alert|警報|警报|警示|提醒|watchlist|觀察清單|观察列表|template|範本|模板|layout|版面|佈局|布局|screener|篩選|筛选|publish|發佈|發布|发布|rename|重新命名|重命名)/i;
   /** 這段對話框文字像不像「儲存／命名腳本」對話框：要有儲存／名稱字樣，且不是警報、清單、模板、版面等其他對話框 */
   function isSaveDialogText(text) {
     const t = String(text || '');
@@ -1004,6 +1192,17 @@
     if (!String(name || '').trim()) return false;
     const cur = String(current == null ? '' : current).trim();
     return !cur || RE_DEFAULT_NAME.test(cur);
+  }
+  /**
+   * TradingView 會先填入程式碼裡的標題，而且同名就覆蓋：接上自動名稱尾端的日期時間，才不會蓋掉使用者的同名腳本。
+   * 自動名稱沒有日期時間時用現在的時間（TradingView 的命名視窗同名就直接覆蓋，不能原樣送出）。
+   */
+  function uniqueSaveName(current, name) {
+    const now = new Date();
+    const own = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    const stamp = (/(\d{8}-\d{4,6})$/.exec(String(name || '').trim()) || [])[1] || own;
+    const cur = String(current || '').trim();
+    return cur.endsWith(stamp) ? cur : `${cur.slice(0, 60).trim()} ${stamp}`;
   }
   /** dlg 是不是（或在／包住）儲存前就已開著的對話框；pre 是 Set／陣列 */
   function isPreexistingDialog(dlg, pre) {
@@ -1055,7 +1254,9 @@
           (i) => i.offsetParent !== null && (!i.getAttribute('type') || i.getAttribute('type') === 'text')
         );
         if (!input) continue;
-        if (isSaveDialogText(saveDialogText(dlg, input))) return { dlg, input, qualifies: true };
+        // 新版編輯器的命名視窗有固定的名稱，只認它；舊版才靠文字判斷
+        const isSave = saveButtonState() ? dlg.getAttribute('data-name') === 'rename-dialog' : isSaveDialogText(saveDialogText(dlg, input));
+        if (isSave) return { dlg, input, qualifies: true };
         if (!rejected) rejected = { dlg, input, qualifies: false };
       } catch (_) {}
     }
@@ -1071,11 +1272,15 @@
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  /** 填名稱（輸入框是空的或預設「Untitled」才覆蓋；使用者自己取的名字不動）並按確認鈕 */
+  /** 填名稱（空的或預設名稱 → 自動名稱；已帶入腳本標題 → 標題＋日期時間）並按確認鈕。對話框是 pineSave 自己按出來的 */
   function confirmSaveDialog(found, name) {
     const { dlg, input } = found;
     const cur = String(input.value || '').trim();
     if (shouldFillName(cur, name)) setNativeValue(input, name);
+    else {
+      const unique = uniqueSaveName(cur, name);
+      if (unique !== cur) setNativeValue(input, unique);
+    }
     let btn = null;
     for (const b of dlg.querySelectorAll('button, [role="button"]')) {
       if (b.offsetParent === null || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
@@ -1116,8 +1321,15 @@
 
   /** 最多等 steps × 150ms：看對話框（填名＋確認）與「已儲存」的跡象；回傳 {saved, dialog, reason} */
   async function waitSaveEvidence(before, name, state, steps) {
-    for (let i = 0; i < steps; i++) {
+    let limit = steps;
+    let idle = 0; // 轉圈結束又變回「可存」的次數
+    for (let i = 0; i < limit; i++) {
       await sleep(150);
+      const btn = saveButtonState();
+      if (btn === 'pending') {
+        state.pending = true;
+        limit = Math.max(steps, 100); // 已經在存了：最多等 15 秒
+      }
       const dlg = findSaveDialog(state.preexisting);
       if (dlg && !dlg.qualifies) {
         // 儲存後冒出別的對話框（例如警報）：不填、不點，直接放棄
@@ -1133,6 +1345,14 @@
         }
         continue; // 對話框還在：繼續等它關閉
       }
+      if (before.button) {
+        // 有狀態的儲存鈕：只認「灰掉」，對話框關閉或按鈕消失（儲存失敗）都不算存好
+        if (btn === 'saved') return { saved: true, via: state.dialogHandled ? 'dialog' : 'button-state' };
+        if (state.dialogHandled) limit = Math.max(steps, 100);
+        idle = state.pending && btn !== 'pending' ? idle + 1 : 0;
+        if (idle >= 8) return { saved: false }; // 存過了但沒成功，不必等滿 15 秒
+        continue;
+      }
       if (state.dialogHandled) return { saved: true, via: 'dialog' };
       if (state.dialogSeen) continue;
       const now = pineSaveStatus();
@@ -1143,34 +1363,120 @@
     return { saved: false };
   }
 
+  /**
+   * AI 的程式碼蓋在使用者另一支腳本上：把原腳本的內容放回去，再開一支新腳本放 AI 的程式碼。
+   * 原腳本本來就有未存的修改、或放回後 TradingView 仍認為有修改，就不做（不替使用者決定要不要丟掉修改）。成功回傳 ''。
+   */
+  async function moveToNewScript(ed) {
+    const t = window.__cp_pine_track;
+    const code = ed.getValue();
+    if (!saveButtonState()) return '這個版面看不出儲存狀態，無法自動另存成新腳本';
+    if (!t || !t.foreign || normCode(code) !== t.last) return '編輯器內容已經變動，無法自動另存成新腳本';
+    if (t.dirty) return `${t.why || '原本那支腳本還有未儲存的修改'}，請先決定要不要保留`;
+    // 失敗就把 AI 的程式碼放回編輯器；放不回去（使用者正在打字、頁面出錯）就標記起來，之後不加到圖表也不存檔
+    const giveUp = (why) => {
+      let ok = false;
+      try {
+        const now = pineEditor();
+        if (normCode(now.getValue()) === normCode(t.raw)) writeIntoEditor(now, code);
+        ok = normCode(now.getValue()) === t.last;
+      } catch (_) {}
+      window.__cp_pine_track = { ...t, lost: !ok };
+      return ok ? why : `${why}；AI 的程式碼沒有留在編輯器裡，可從「版本紀錄」載入`;
+    };
+    try {
+      writeIntoEditor(ed, t.raw);
+      let clean = false;
+      for (let i = 0; i < 20 && !clean; i++) {
+        await sleep(150);
+        clean = i >= 2 && saveButtonState() === 'saved';
+      }
+      if (!clean || normCode(ed.getValue()) !== normCode(t.raw)) return giveUp('無法還原原本那支腳本的內容');
+      window.__cp_pine_track = null;
+      const r = await loadPineAsNewScript({ code, force_new: true });
+      if (!r || r[BRIDGE_ERR_TAG] || !r.newScript) return giveUp('無法自動開啟新腳本');
+      return '';
+    } catch (e) {
+      return giveUp(`另存成新腳本時發生錯誤：${(e && e.message) || e}`);
+    }
+  }
+
   async function pineSave(p) {
     const name = String((p && p.name) || '').trim().slice(0, 100);
-    const fail = (reason, via = '') => ({ saved: false, name, via, reason });
+    let from = ''; // 另存成新腳本時，沒有被更動的那支
+    const fail = (reason, via = '', extra = {}) => {
+      if (extra.blocked || extra.missing) watchSave();
+      return { saved: false, name, via, reason, ...extra };
+    };
+    stopWatch();
     try {
       const openRes = await ensurePineOpen(6000);
       if (!openRes.opened) return fail('Pine 編輯器未開啟');
-      const edNow = pineEditor();
+      if (window.is_authenticated === false) return fail('尚未登入 TradingView，無法儲存腳本');
+      const settle = async () => {
+        let s = pineSaveStatus();
+        for (let i = 0; i < 100 && (s.button === 'pending' || (i < 4 && s.button === 'saved')); i++) {
+          await sleep(150); // 剛寫入時按鈕狀態可能還沒更新；正在存檔就等它結束
+          s = pineSaveStatus();
+        }
+        return s;
+      };
+      let status = await settle();
+      if (status.button === 'pending') return fail('TradingView 還在儲存上一次的內容，請稍後再試');
+      let edNow = pineEditor();
       const blocked = autoSaveBlockReason(edNow && edNow.getValue ? edNow.getValue() : '');
-      if (blocked) return fail(blocked);
-      const before = { ...pineSaveStatus(), toast: savedToastText() };
+      const t = window.__cp_pine_track;
+      // 使用者已自己把這份內容存好：雲端就是這一版，沒有東西會再被蓋掉
+      const userSaved = blocked && t && status.button === 'saved' && normCode(edNow.getValue()) === t.last && !isMissing(t, edNow.getValue());
+      if (blocked && !userSaved) {
+        if (isTrackedScript(t, edNow.getValue(), currentScriptName()) && isMissing(t, edNow.getValue())) return fail(blocked, '', { missing: true });
+        const why = t && t.foreign ? await moveToNewScript(edNow) : '編輯器裡的內容不是 AI 剛寫入的';
+        if (why) return fail(`${blocked}（${why}）`, '', { blocked: true });
+        from = t.name || declaredTitle(t.origin) || '原本的腳本';
+        edNow = pineEditor();
+        status = await settle();
+        // 另存途中使用者可能切回原腳本或開始打字：現在開著的必須是剛開的新腳本，而且還沒有名字
+        const name2 = currentScriptName();
+        const left = autoSaveBlockReason(edNow.getValue()) || (normCode(edNow.getValue()) !== t.last || (name2 && !isDraftName(name2)) ? '另存途中編輯器內容變了' : '');
+        if (left) return fail(left, '', { blocked: true });
+      }
+      // 按鈕不見時（TradingView 的「無需儲存」狀態），內容和上次存好的一樣就是已存
+      const sameAsSaved = !status.button && (window.__cp_pine_track || {}).saved === normCode(edNow.getValue());
+      if (!from && (status.button === 'saved' || sameAsSaved)) {
+        trackSaved(edNow.getValue());
+        return { saved: true, name: status.title || name, via: 'already', reason: '' };
+      }
+      const before = { ...status, toast: savedToastText() };
       const state = { dialogSeen: false, dialogHandled: false, preexisting: visibleDialogs() }; // 儲存前已開著的對話框一律不碰
       const found = findSaveButton();
       let via = '';
       let r = { saved: false };
+      // 等待期間使用者可能換了腳本：按下去之前再確認一次
+      const late = autoSaveBlockReason(edNow.getValue());
+      if (late) return fail(late, '', { blocked: true });
+      const sent = edNow.getValue();
       if (found) {
         via = 'button';
         found.btn.click();
-        r = await waitSaveEvidence(before, name, state, 13);
+        r = await waitSaveEvidence(before, name, state, before.button ? 40 : 13);
       }
       if (r.rejected) return fail(r.reason, via);
-      if (!r.saved && !state.dialogSeen) {
+      // 快捷鍵只留給看不出儲存狀態的舊版面；新版按一次就夠，再送會重複儲存
+      if (!r.saved && !state.dialogSeen && !state.pending && !before.button) {
         if (!sendCtrlS()) return fail(found ? '按下儲存鈕後沒有看到已儲存的跡象，且無法送出 Ctrl+S' : '找不到「儲存」按鈕，也無法送出 Ctrl+S（編輯器未就緒）', via);
         via = found ? 'button+shortcut' : 'shortcut';
         r = await waitSaveEvidence(before, name, state, found ? 13 : 26);
       }
       if (r.rejected) return fail(r.reason, via);
-      if (r.saved) trackSaved(edNow.getValue());
-      if (r.saved) return { saved: true, name: name || before.title || '', via: `${via}:${r.via}`, reason: '' };
+      if (r.saved) {
+        trackSaved(sent);
+        if (normCode(edNow.getValue()) !== normCode(sent) && window.__cp_pine_track) {
+          window.__cp_pine_track.racing = true; // 存檔途中打的字沒有存進去，按鈕卻可能顯示已儲存
+          watchSave();
+        }
+      }
+      if (r.saved) return { saved: true, name: pineSaveStatus().title || before.title || name, via: `${via}:${r.via}`, reason: '', ...(from && { from }) };
+      if (state.pending) return fail('TradingView 沒有完成儲存（可能是伺服器錯誤或腳本無法存檔），請看 Pine 編輯器下方的訊息', via);
       if (state.dialogSeen) return fail('儲存對話框沒有關閉（可能名稱重複或需要手動確認）', via);
       return fail('已送出儲存，但沒有看到已儲存的跡象（找不到未儲存標記變化或成功提示）', via);
     } catch (e) {
@@ -1238,6 +1544,15 @@
     }
   }
 
+  /** K 線的連線已中斷：status() 為 0（實測：連線關閉後一直是 0，此時 isLoading() 為 false） */
+  function feedOffline() {
+    try {
+      return getChartWidget().model().mainSeries().status?.() === 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function getSymbolInterval() {
     const chart = getActiveChart();
     if (!chart) throw new Error('找不到作用中的圖表。');
@@ -1245,7 +1560,7 @@
     let interval = '';
     try { symbol = chart.symbol ? chart.symbol() : ''; } catch (_) {}
     try { interval = chart.resolution ? chart.resolution() : ''; } catch (_) {}
-    return { symbol, interval };
+    return { symbol, interval, ...(feedOffline() && { offline: true }) };
   }
 
   function getAllCharts() {
@@ -1482,7 +1797,17 @@
     const beforeFp = lastBarFingerprint();
     const startSym = String(chart.symbol() || '').toUpperCase();
     const sameTicker = tickerOf(startSym) === tickerOf(target);
+    // 同代號換交易所時最後一根可能剛好一樣，不能等它改變；改看是不是還在載入
+    const isLoading = () => {
+      try {
+        return feedOffline() || getChartWidget().model().mainSeries().isLoading?.() === true;
+      } catch (_) {
+        return false;
+      }
+    };
 
+    // 斷線時送出切換，狀態會立刻變成載入中（實測 0 → 2），之後就看不出斷過線
+    const wasOffline = feedOffline();
     chart.setSymbol(String(p.symbol));
     let waited = 0;
     while (waited < 15000) {
@@ -1491,13 +1816,13 @@
       const cur = String(chart.symbol() || '').toUpperCase();
       if (cur === target || tickerOf(cur) === tickerOf(target)) {
         const nowFp = lastBarFingerprint();
-        if (nowFp && (sameTicker || nowFp !== beforeFp)) {
+        if (nowFp && (sameTicker ? !isLoading() : nowFp !== beforeFp && !feedOffline())) {
           await sleep(150);
           return { symbol: chart.symbol(), settled: true };
         }
       }
     }
-    return { symbol: chart.symbol() || p.symbol, settled: false };
+    return { symbol: chart.symbol() || p.symbol, settled: false, ...((wasOffline || feedOffline()) && { offline: true }) };
   }
 
   // PURE-TF-BEGIN（tests/ext/pine-loop.test.mjs 會單獨載入這一段；規則需與 pine-loop.js 的 normalizeTimeframe 一致）
@@ -3463,7 +3788,8 @@
 
     const changes = Object.keys(next).filter((id) => next[id] !== previous[id]).map((id) => ({ id, value: next[id] }));
     const via = typeof sb.setInputValues === 'function' ? 'api' : 'none';
-    const done = (applied, ready, ms, changed) => pruneUndefined({ applied, previous, ready, changed, ms, via, clamped: clamped.length ? clamped : undefined });
+    const done = (applied, ready, ms, changed) =>
+      pruneUndefined({ applied, previous, ready, changed, ms, via, clamped: clamped.length ? clamped : undefined, offline: feedOffline() || undefined });
     if (!changes.length) return done(next, studyLastIndex(sb) != null, 0);
     if (via === 'none') return done({}, false, 0);
 
@@ -3546,6 +3872,10 @@
     if (!found) throw new Error('目前圖表上沒有掛載策略，或回測報告尚未產生。');
     const { rep, name } = found;
     const base = { strategy: name || 'Active Strategy', currency: rep.currency };
+    // 起始資金的欄位名稱也未在實機確認過：讀不到就不回傳，調參面板可以手動填
+    const capital = [rep.performance?.initialCapital, rep.initialCapital, rep.settings?.initialCapital, rep.settings?.initial_capital]
+      .find((x) => typeof x === 'number' && Number.isFinite(x) && x > 0);
+    if (capital) base.initial_capital = capital;
     if (!Array.isArray(rep.trades)) return { ...base, shape: 'unknown', total: null, report_keys: Object.keys(rep), trades: [] };
     const total = rep.trades.length;
     const all = rep.trades.map(normalizeTrade); // 用全部交易判斷格式：最新幾筆可能都還沒出場
@@ -3621,7 +3951,7 @@
     pine_get_errors: () => pineGetErrors(),
     pine_check: (p) => pineCheck(p),
     pine_restore_backup: () => pineRestoreBackup(),
-    pine_add_to_chart: () => pineAddToChart(),
+    pine_add_to_chart: (p) => pineAddToChart(p),
     pine_save: (p) => pineSave(p),
   };
 

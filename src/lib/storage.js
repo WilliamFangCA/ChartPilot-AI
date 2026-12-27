@@ -679,7 +679,8 @@ export async function getPreferences() {
     confirmDestructive: saved.confirmDestructive !== false,
     autoVerifyPine: saved.autoVerifyPine !== false,
     pineLoopBack: saved.pineLoopBack !== false,
-    pineAutoSave: saved.pineAutoSave === true, // 預設關閉：頁面上無法可靠分辨編輯器裡是哪支腳本，可能蓋掉別支
+    // 預設開啟。1.9.0 以前預設關閉，且會把 false 一起寫進儲存，所以沒有版本記號的舊值不算使用者的選擇
+    pineAutoSave: saved.pineAutoSaveV === 2 ? saved.pineAutoSave === true : true,
     defaultMode: saved.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize,
     uiFontSize,
@@ -699,6 +700,7 @@ export async function savePreferences(patch) {
     autoVerifyPine: merged.autoVerifyPine !== false,
     pineLoopBack: merged.pineLoopBack !== false,
     pineAutoSave: merged.pineAutoSave === true,
+    pineAutoSaveV: 2,
     defaultMode: merged.defaultMode === 'pine' ? 'pine' : 'copilot',
     chatFontSize: clampInt(merged.chatFontSize, 11, 22, 13),
     uiFontSize: clampInt(merged.uiFontSize, 10, 18, 12),

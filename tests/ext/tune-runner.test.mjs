@@ -317,6 +317,17 @@ test('S11-H restore that does not take effect keeps the backup', async () => {
   assert.equal(chart.backup().runId, 'old');
 });
 
+test('S11-H restore after the study was removed or added again says what to do and keeps the backup', async () => {
+  const chart = fakeChart();
+  await chart.deps.storage.set({
+    [TUNE_BACKUP_KEY]: { runId: 'old', symbol: 'X', interval: '60', studyId: 'gone', studyName: 'My Strat', inputs: { len: 10 } },
+  });
+  const back = await restoreTuneBackup(chart.deps);
+  assert.equal(back.ok, false);
+  assert.match(back.error, /找不到指標.*捨棄備份/);
+  assert.equal(chart.backup().runId, 'old');
+});
+
 test('S11-H restore refuses a different study under the same id', async () => {
   const chart = fakeChart();
   await chart.deps.storage.set({
@@ -647,6 +658,7 @@ class El {
     Object.assign(this, { tagName: tag, ownerDocument: doc, children: [], listeners: {}, attrs: {}, textContent: '', value: '', hidden: false, disabled: false, checked: false });
   }
   append(...kids) { this.children.push(...kids); }
+  appendChild(kid) { this.children.push(kid); return kid; }
   replaceChildren(...kids) { this.children = kids; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   setAttribute(k, v) { this.attrs[k] = v; }
@@ -790,14 +802,13 @@ test('S11-H panel: discarding the backup needs confirm', async () => {
   assert.equal(chart.sets, 0);
 });
 
-test('S11-E panel: signals mode loads plots and passes the rule', async () => {
+test('S11-E panel: signals mode shows the rule maker', async () => {
   const chart = fakeChart();
   const p = await panel(chart);
   p.ui.controls.mode.value = 'signals';
   p.ui.controls.mode.fire('change');
   await p.ui.idle();
   assert.equal(p.ui.parts.signals.hidden, false);
-  assert.equal(p.ui.controls.plot.value, 'Osc');
 });
 
 test('S11-E panel: the AI proposer gets in-sample data only and can be switched off', async () => {

@@ -3088,7 +3088,8 @@ html[data-minimal="true"] .cp-send-btn svg {
 
 /* 自動調參（Pine 模式輸入區上方，可收合） */
 #cp-tune-host {
-  max-height: 45vh;
+  max-height: clamp(160px, 100vh - 520px, 45vh); /* 要留位置給對話和輸入區 */
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -3096,4 +3097,420 @@ html[data-minimal="true"] .cp-send-btn svg {
   padding: 0 0 6px;
   font-size: var(--cp-ui-font-size, 12px);
   cursor: pointer;
+}
+
+/* 狀態與開始／停止固定在最上面，捲到哪裡都看得到 */
+.cp-tune-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 0;
+  background: var(--cp-bg);
+  border-bottom: 1px solid var(--cp-border);
+}
+
+.cp-tune-headline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-tune-headline button {
+  flex-shrink: 0;
+}
+
+.cp-tune-status {
+  flex: 1;
+  min-width: 0;
+  max-height: 5.8em;
+  overflow-y: auto;
+  font-size: var(--cp-ui-font-size, 12px);
+  line-height: 1.45;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-status:empty::before {
+  content: '選好目標後按「開始調參」';
+  color: var(--cp-text-secondary);
+}
+
+.cp-tune-busy {
+  margin-top: 5px;
+  padding: 5px 8px;
+  border: 1px solid var(--cp-warn-border);
+  border-radius: 6px;
+  background: var(--cp-warn-soft);
+  color: var(--cp-text);
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  line-height: 1.45;
+}
+
+.cp-tune-section,
+.cp-tune-stack,
+.cp-tune-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cp-tune-section {
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--cp-border);
+}
+
+.cp-tune-section:last-child {
+  border-bottom: none;
+}
+
+.cp-tune-banner {
+  padding: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--cp-warn-border);
+  border-radius: 7px;
+  background: var(--cp-warn-soft);
+}
+
+.cp-tune-banner-result {
+  margin-bottom: 8px;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-section > h4 {
+  margin: 0;
+  font-size: calc(var(--cp-ui-font-size, 12px) + 0.5px);
+  color: var(--cp-text);
+}
+
+.cp-tune .cp-input,
+.cp-tune .cp-select {
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.cp-tune .cp-input[aria-invalid='true'],
+.cp-tune .cp-select[aria-invalid='true'] {
+  border-color: var(--cp-bear);
+}
+
+.cp-tune .cp-form-group {
+  min-width: 0;
+}
+
+.cp-tune-note {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  line-height: 1.45;
+  color: var(--cp-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-note.is-warn {
+  color: var(--cp-text);
+  font-weight: 600;
+}
+
+.cp-tune-error {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-bear);
+}
+
+.cp-tune-pick {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.cp-tune-pick > .cp-form-group {
+  flex: 1;
+}
+
+.cp-tune-pick > button {
+  flex-shrink: 0;
+}
+
+.cp-tune-grid,
+.cp-tune-grid3 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.cp-tune-grid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.cp-tune-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cp-tune-fold > summary,
+.cp-tune-range > summary {
+  cursor: pointer;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-text-secondary);
+}
+
+.cp-tune-fold[open] > summary,
+.cp-tune-range[open] > summary {
+  margin-bottom: 6px;
+}
+
+.cp-tune-fold > .cp-tune-note {
+  margin-bottom: 6px;
+}
+
+.cp-tune-chips,
+.cp-tune-methods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.cp-tune-methods {
+  flex-direction: column;
+}
+
+.cp-tune-chips > legend,
+.cp-tune-methods > legend {
+  padding: 0;
+  margin-bottom: 5px;
+}
+
+.cp-tune-chips > label,
+.cp-tune-methods > label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid var(--cp-border-strong);
+  border-radius: 7px;
+  background: var(--cp-surface);
+  color: var(--cp-text);
+  font-size: var(--cp-ui-font-size, 12px);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.cp-tune-methods > label {
+  align-items: flex-start;
+}
+
+.cp-tune-chips b {
+  font-weight: 500;
+}
+
+.cp-tune-chips input,
+.cp-tune-methods input {
+  flex-shrink: 0;
+  margin: 2px 0 0;
+  accent-color: var(--cp-primary);
+}
+
+.cp-tune-chips > label:has(:checked),
+.cp-tune-methods > label:has(:checked) {
+  border-color: var(--cp-primary);
+  background: var(--cp-primary-soft);
+}
+
+.cp-tune-about {
+  display: block;
+  color: var(--cp-text-secondary);
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+}
+
+.cp-tune-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--cp-ui-font-size, 12px);
+  line-height: 1.45;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-tune-range {
+  margin: 3px 0 0 22px;
+}
+
+.cp-tune :is(summary, input, button, select):focus-visible {
+  outline: 2px solid var(--cp-primary);
+  outline-offset: 1px;
+}
+
+/* 進場條件：窄欄時「線、條件」一行，「數值、刪除」一行 */
+.cp-tune-rules-side,
+.cp-tune-rules-rows,
+.cp-tune-rules {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.cp-tune-rules p {
+  margin: 0;
+}
+
+.cp-tune-rules p:empty {
+  display: none;
+}
+
+.cp-tune-rules-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.cp-tune-rules-row > .cp-select {
+  flex: 1 1 40%;
+  width: auto;
+}
+
+.cp-tune-rules-row > .cp-input {
+  flex: 1 1 25%;
+  width: auto;
+}
+
+.cp-tune-rules-and,
+.cp-tune-rules-or {
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  color: var(--cp-text-secondary);
+}
+
+.cp-tune-rules-and {
+  flex-basis: 100%;
+}
+
+.cp-tune-rules-add,
+.cp-tune-rules-ai {
+  align-self: flex-start;
+}
+
+/* 結果 */
+.cp-tune-results {
+  scroll-margin-top: 52px;
+}
+
+.cp-tune-verdict {
+  padding: 7px 9px;
+  border: 1px solid var(--cp-warn-border);
+  border-radius: 7px;
+  background: var(--cp-warn-soft);
+  color: var(--cp-text);
+  font-size: calc(var(--cp-ui-font-size, 12px) + 0.5px);
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-verdict.is-met {
+  border-color: var(--cp-bull-border);
+  background: var(--cp-bull-soft);
+}
+
+.cp-tune-verdict.is-miss {
+  border-color: var(--cp-bear-border);
+  background: var(--cp-bear-soft);
+}
+
+.cp-tune-advice,
+.cp-tune-values {
+  font-size: var(--cp-ui-font-size, 12px);
+  line-height: 1.45;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-advice {
+  font-weight: 600;
+}
+
+.cp-tune-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: calc(var(--cp-ui-font-size, 12px) - 0.5px);
+  font-variant-numeric: tabular-nums;
+  color: var(--cp-text);
+}
+
+.cp-tune-table th,
+.cp-tune-table td {
+  padding: 4px 3px;
+  border-bottom: 1px solid var(--cp-border);
+  text-align: right;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.cp-tune-table th {
+  white-space: pre-line;
+  color: var(--cp-text-secondary);
+  font-weight: 600;
+}
+
+.cp-tune-table tr > :first-child {
+  width: 27%;
+  text-align: left;
+}
+
+.cp-tune-trials tr > :first-child {
+  width: 36%;
+}
+
+.cp-tune-trials td > span {
+  margin-right: 4px;
+}
+
+.cp-tune-trials .cp-tune-values,
+.cp-tune-small {
+  display: block;
+}
+
+.cp-tune-small,
+.cp-tune-oos {
+  color: var(--cp-text-secondary);
+}
+
+.cp-tune-mark {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--cp-warn-border);
+  border-radius: 5px;
+  background: var(--cp-warn-soft);
+}
+
+.cp-tune-mark.is-met {
+  border-color: var(--cp-bull-border);
+  background: var(--cp-bull-soft);
+}
+
+.cp-tune-mark.is-miss {
+  border-color: var(--cp-bear-border);
+  background: var(--cp-bear-soft);
+}
+
+.cp-tune-more > summary {
+  padding: 5px 2px;
+  cursor: pointer;
+}
+
+.cp-tune-more > .cp-tune-methods {
+  margin-top: 6px;
 }

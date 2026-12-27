@@ -1026,7 +1026,7 @@ const MAX_PAGES = 200;
  */
 export async function readEditorScript(execOnChart) {
   const parts = [];
-  let params = {};
+  let params = { internal: true }; // 不是 AI 讀的
   let from = 1;
   for (let page = 0; page < MAX_PAGES; page++) {
     const res = await execOnChart('pine_read_script', params);
@@ -1038,7 +1038,7 @@ export async function readEditorScript(execOnChart) {
     const next = Number(res.result.next_start_line);
     if (!(next > from)) break;
     from = next;
-    params = { start_line: next };
+    params = { internal: true, start_line: next };
   }
   throw new Error('無法完整讀取 Pine 腳本');
 }

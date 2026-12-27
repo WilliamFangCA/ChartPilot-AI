@@ -338,7 +338,7 @@
           </div>
         </div>
         <div class="cp-modal-body">
-          <p class="cp-pref-sub">自動檢查迴圈每一輪都會在這裡存一份程式碼（最多 50 筆），這份版本紀錄只存在本機，不會自動存到 TradingView：請自行按 Ctrl+S，或在設定開啟「Pine 自動儲存到 TradingView」。</p>
+          <p class="cp-pref-sub">自動檢查迴圈每一輪都會在這裡存一份程式碼（最多 50 筆），這份版本紀錄只存在本機。要不要同時存到 TradingView，由設定的「Pine 自動儲存到 TradingView」決定（預設開啟）。</p>
           <div id="cp-pine-versions-list" class="cp-pine-versions-list"></div>
         </div>
       </div>
@@ -583,9 +583,9 @@
               <div class="cp-pref-row">
                 <div class="cp-pref-text">
                   <span class="cp-pref-title">Pine 自動儲存到 TradingView</span>
-                  <span class="cp-pref-sub">預設關閉。開啟後，自動檢查迴圈中沒有錯誤的輪次會按下 TradingView 的儲存。注意：可能蓋掉編輯器中原本開著的腳本，請先開新腳本再讓 AI 寫。關閉時請自行按 Ctrl+S；每一輪仍會存在本機的「版本紀錄」。</span>
+                  <span class="cp-pref-sub">預設開啟。AI 改完程式碼且編譯無錯時，會自動存檔、加到圖表再檢查；從沒存過的新腳本會自動命名。如果 AI 寫的是另一支腳本，會另存成新腳本，你原本開著的那支不會更動；無法另存時就不存，並顯示原因。關閉後，已存過的腳本要由你自行儲存並更新圖表；每一輪仍會存在本機的「版本紀錄」。</span>
                 </div>
-                <input type="checkbox" id="cp-pref-pine-autosave" class="cp-checkbox" />
+                <input type="checkbox" id="cp-pref-pine-autosave" class="cp-checkbox" checked />
               </div>
 
               <div class="cp-pref-row">

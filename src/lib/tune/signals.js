@@ -102,7 +102,7 @@ const barOk = (b) => b && fin(b.open) && fin(b.high) && fin(b.low) && fin(b.clos
  * segment end is closed at that segment's last close by the backtest ("end").
  * Bars with a non-finite OHLC are dropped together with their series values.
  * params = { stop:{type,value}, target:{type,value}, maxBars, isRatio, minTrades:{is,oos}, weights }.
- * Returns { is, oos, split, spec } with is/oos = {score,n,pf,net,dd} (R units), or { error }.
+ * Returns { is, oos, split, spec } with is/oos = {score,n,pf,net,dd,winRate} (R units), or { error }.
  */
 export function evaluateRule(bars, series, rule, params = {}) {
   const nr = normalizeRule(rule);

@@ -297,3 +297,78 @@ test('get_strategy_trades: the newest trade still open does not hide the rest; o
   const only = await env([open]).run('get_strategy_trades', {});
   assert.deepEqual([only.shape, only.trades.length], ['open_only', 1]);
 });
+
+test('get_strategy_trades: the starting capital only when the report has a positive one', async () => {
+  const read = async (extra) => (await makeEnv({ strategySource: source({ trades: [TRADE(0)], ...extra }) }).run('get_strategy_trades')).initial_capital;
+  assert.equal(await read({ performance: { initialCapital: 5000 } }), 5000);
+  for (const x of [{}, { performance: null }, { performance: { initialCapital: 0 } }, { performance: { initialCapital: '5000' } }]) assert.equal(await read(x), undefined);
+});
+
+test('change_symbol: the same ticker on another exchange waits until the new bars are loaded', async () => {
+  const go = async ({ loads, from = 'BINANCE:BTCUSDT', to = 'BYBIT:BTCUSDT', api = true }) => {
+    let symbol = from;
+    let polls = 0;
+    const series = {
+      bars: () => ({ lastIndex: () => 0, valueAt: () => [0, 1, 2, 3, 4] }), // 兩個交易所的最後一根剛好相同
+      ...(api && { isLoading: () => ++polls <= loads }),
+    };
+    const chart = { symbol: () => symbol, setSymbol: (s) => { symbol = s; } };
+    const widget = { model: () => ({ mainSeries: () => series }) };
+    const r = await makeEnv({ api: { activeChart: () => chart, _chartWidgetCollection: { activeChartWidget: { _value: widget } } } })
+      .run('change_symbol', { symbol: to });
+    return [r.symbol, r.settled, polls];
+  };
+  assert.deepEqual(await go({ loads: 5 }), ['BYBIT:BTCUSDT', true, 6]);
+  assert.deepEqual((await go({ loads: Infinity })).slice(0, 2), ['BYBIT:BTCUSDT', false]);
+  assert.deepEqual((await go({ loads: 0, to: 'BINANCE:BTCUSDT' })).slice(0, 2), ['BINANCE:BTCUSDT', true]);
+  assert.deepEqual((await go({ loads: 0, api: false })).slice(0, 2), ['BYBIT:BTCUSDT', true]);
+});
+
+test('a switch sent while the connection is closed says so, although the page then shows loading', async () => {
+  const run = async (before) => {
+    let sym = 'BINANCE:BTCUSDT';
+    let status = before;
+    const env = makeEnv({
+      api: {
+        activeChart: () => ({ symbol: () => sym, resolution: () => '60', setSymbol: (s) => { sym = s; status = 2; } }),
+        _chartWidgetCollection: { activeChartWidget: { _value: { model: () => ({ mainSeries: () => ({
+          status: () => status,
+          isLoading: () => status === 2,
+          bars: () => ({ firstIndex: () => 0, lastIndex: () => 1, valueAt: (i) => [1798275600 + i * 3600, 1, 1, 1, 1, 1] }),
+        }) }) } } },
+      },
+    });
+    return env.run('change_symbol', { symbol: 'BINANCE:ETHUSDT' });
+  };
+  const cut = await run(0);
+  assert.equal(cut.settled, false);
+  assert.equal(cut.offline, true);
+  const slow = await run(3);
+  assert.equal(slow.settled, false);
+  assert.equal('offline' in slow, false);
+});
+
+test('a closed connection (status 0) is reported, and a symbol switch on it is not called settled', async () => {
+  const make = (status, bump) => {
+    let sym = 'BINANCE:BTCUSDT';
+    let price = 100;
+    const env = makeEnv({
+      api: {
+        activeChart: () => ({ symbol: () => sym, resolution: () => '60', setSymbol: (s) => { sym = s; if (bump) price++; } }),
+        _chartWidgetCollection: { activeChartWidget: { _value: { model: () => ({ mainSeries: () => ({
+          status: () => status,
+          isLoading: () => false,
+          bars: () => ({ firstIndex: () => 0, lastIndex: () => 1, valueAt: (i) => [1798275600 + i * 3600, price, price, price, price, 1] }),
+        }) }) } } },
+      },
+    });
+    return env;
+  };
+  assert.equal((await make(0).run('get_symbol_interval')).offline, true);
+  assert.equal((await make(0).run('change_symbol', { symbol: 'BYBIT:BTCUSDT' })).offline, true);
+  assert.equal('offline' in (await make(3).run('get_symbol_interval')), false);
+  for (const symbol of ['BYBIT:BTCUSDT', 'BINANCE:ETHUSDT']) {
+    assert.equal((await make(0, true).run('change_symbol', { symbol })).settled, false, symbol);
+    assert.equal((await make(3, true).run('change_symbol', { symbol })).settled, true, symbol);
+  }
+});

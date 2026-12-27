@@ -354,6 +354,7 @@ test('E5 pine_preflight reads the whole editor script across pages; source overr
   assert.equal(out.result.plots, 2);
   assert.equal(out.result.estTokens, P.preflightPine(code).estTokens);
   assert.ok(chart.count('pine_read_script') > 3);
+  assert.ok(chart.calls.every((c) => JSON.stringify(c).includes('"internal":true')), 'not counted as read by the AI');
   chart.calls.length = 0;
   const own = await chart.run('pine_preflight', { source: script('plot(close)') });
   assert.equal(own.result.plots, 1);

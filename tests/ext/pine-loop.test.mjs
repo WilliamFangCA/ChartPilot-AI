@@ -385,7 +385,7 @@ function fakeDom() {
   return { mk, body, document };
 }
 
-async function runAdd(build, { opened = true } = {}) {
+async function runAdd(build, { opened = true, track = null, blocked = '', saveState = null, onSleep = () => {}, args, draft = false, tracked = false } = {}) {
   const { body, pineSel } = loadAddToChart();
   const dom = fakeDom();
   const ctx = build(dom);
@@ -396,10 +396,18 @@ async function runAdd(build, { opened = true } = {}) {
     'ensurePineOpen',
     'sleep',
     'PINE_CONTAINER_SELECTORS',
+    'window',
+    'pineEditor',
+    'autoSaveBlockReason',
+    'saveButtonState',
+    'isDraftName',
+    'currentScriptName',
+    'isTrackedScript',
+    'watchSave',
     `${body}\nreturn pineAddToChart;`
   );
-  const pineAddToChart = fn(dom.document, itemText, async () => ({ opened }), async () => {}, pineSel);
-  return { res: await pineAddToChart(), ...ctx };
+  const pineAddToChart = fn(dom.document, itemText, async () => ({ opened }), async () => onSleep(ctx), pineSel, { __cp_pine_track: track }, () => (draft ? { getValue: () => 'x' } : null), () => blocked, () => saveState, () => draft, () => 'S', () => tracked, () => { ctx.watched = true; });
+  return { res: await pineAddToChart(args), ...ctx };
 }
 
 test('P3: clicks the button found by data-qa-id', async () => {
@@ -465,7 +473,7 @@ test('P3: never clicks remove / hidden / disabled buttons; reports a reason', as
 });
 
 test('P3: wired in the bridge dispatch table, not in the AI tool list, no Ctrl+S', () => {
-  assert.match(bridgeSrc, /pine_add_to_chart: \(\) => pineAddToChart\(\),/);
+  assert.match(bridgeSrc, /pine_add_to_chart: \(p\) => pineAddToChart\(p\),/);
   const { body } = loadAddToChart();
   assert.equal(/KeyS|ctrlKey|metaKey|'s'/.test(body), false);
   const tools = read('../../src/lib/tools.js'); // 只能出現在封鎖清單，不能宣告成 AI 工具
@@ -501,7 +509,7 @@ test('P4: sendUserMessage starts / continues the loop at the end of every turn, 
 
 test('P4: check step saves a version, reads errors, adds to chart, waits (abortable), screenshots', () => {
   const chk = fnBody('async function runPineLoopCheck(');
-  const order = ['readFullPineCode()', "'pine_get_errors'", 'decideAfterCheck(', 'addPineVersion(', "'pine_add_to_chart'", 'loopSleep(', 'lateErrors.length', 'autoSavePineScript(', 'captureJudgeShots(', "'get_all_study_values'", 'buildScreenshotJudgePrompt('];
+  const order = ['readFullPineCode()', "'pine_get_errors'", 'decideAfterCheck(', 'addPineVersion(', 'autoSavePineScript(', "'pine_add_to_chart'", 'loopSleep(', 'lateErrors.length', 'captureJudgeShots(', "'get_all_study_values'", 'buildScreenshotJudgePrompt('];
   let at = -1;
   for (const s of order) {
     const k = chk.indexOf(s);
@@ -765,7 +773,7 @@ test('T3: prompts mention TIMEFRAMES and auto-save; judge prompt labels the scre
   assert.match(judge, /未能截圖/);
 });
 
-test('T4: sidepanel wiring — pine_save only when opted in; multi-TF capture restores the timeframe in finally', () => {
+test('T4: sidepanel wiring — pine_save (unless turned off) runs before add-to-chart; multi-TF capture restores the timeframe in finally', () => {
   const sp = readFileSync(new URL('../../src/sidepanel/sidepanel.js', import.meta.url), 'utf8');
   const body = (name) => {
     const i = sp.indexOf(name);
@@ -778,7 +786,10 @@ test('T4: sidepanel wiring — pine_save only when opted in; multi-TF capture re
   assert.match(cap, /slice\(0, PINE_LOOP_MAX_TIMEFRAMES\)/);
   assert.equal(/finally\s*\{/.test(cap.split('\nasync function ')[0]), false); // 切回邏輯只在 captureTimeframeShots（pure，下方測試）
   // 存檔閘門一定經過 maybeAutoSave(dec, …)；sidepanel 不能直接呼叫 autoSavePineScript（除了那個閘門）
-  assert.match(sp, /prefs\.pineAutoSave === true && addInfo\.clicked && lateOk \? await maybeAutoSave\(dec, \(\) => autoSavePineScript\(st\)\) : null/);
+  assert.match(sp, /autoSave \? await maybeAutoSave\(dec, \(\) => autoSavePineScript\(st\)\) : null/);
+  const check = body('async function runPineLoopCheck(');
+  assert.ok(sp.indexOf('await maybeAutoSave(dec') < sp.indexOf("execOnChart('pine_add_to_chart'"), 'save first'); // 先加會跳出確認視窗
+  assert.ok(check.length > 0);
   assert.equal((sp.match(/autoSavePineScript\(/g) || []).length, 2); // 函式定義 + 閘門
   assert.equal(/if \(dec\.save\)/.test(sp), false);
   const bridge = readFileSync(new URL('../../src/content/page-bridge.js', import.meta.url), 'utf8');
@@ -925,7 +936,7 @@ function loadSaveHelpers() {
   const b = bridgeSrc.indexOf('// PURE-HELPERS-END');
   assert.ok(a > 0 && b > a);
   const re = /const RE_DEFAULT_NAME = [^;]+;/.exec(bridgeSrc)[0];
-  return new Function(`${re}\n${bridgeSrc.slice(a, b)}\nreturn { isSaveDialogText, shouldFillName, isPreexistingDialog, RE_DEFAULT_NAME };`)();
+  return new Function(`${re}\n${bridgeSrc.slice(a, b)}\nreturn { isSaveDialogText, shouldFillName, uniqueSaveName, isPreexistingDialog, RE_DEFAULT_NAME };`)();
 }
 
 test('F3: shouldFillName — only empty or a whole-value default name is overwritten', () => {
@@ -966,7 +977,7 @@ test('F2: isPreexistingDialog — same node, ancestor or descendant of a pre-ope
 
 test('F2: page-bridge pineSave snapshots dialogs before clicking and never fills a rejected dialog', () => {
   const i = bridgeSrc.indexOf('async function pineSave(');
-  const body = bridgeSrc.slice(i, i + 2600);
+  const body = bridgeSrc.slice(i, bridgeSrc.indexOf('\n  }\n', i));
   const snap = body.indexOf('preexisting: visibleDialogs()');
   const click = body.indexOf('found.btn.click()');
   assert.ok(snap > 0 && click > snap, 'snapshot must come before the click');
@@ -995,9 +1006,10 @@ test('F2: findSaveDialog (page-bridge source, fake DOM) skips dialogs open befor
       contains: () => false,
     };
   };
-  const run = (dialogs, pre) => {
+  const run = (dialogs, state = null) => {
     const document = { querySelectorAll: () => dialogs };
-    const fn = new Function('document', 'SAVE_DIALOG_SELECTORS', `${re}\n${bridgeSrc.slice(a, b)}\nreturn { findSaveDialog, visibleDialogs };`);
+    const fn = new Function('document', 'SAVE_DIALOG_SELECTORS', `const saveButtonState = () => ${JSON.stringify(state)};
+${re}\n${bridgeSrc.slice(a, b)}\nreturn { findSaveDialog, visibleDialogs };`);
     return fn(document, '[role="dialog"]');
   };
   const alertDlg = mkDlg('Create alert Alert name Create'); // open before the save was triggered
@@ -1020,6 +1032,12 @@ test('F2: findSaveDialog (page-bridge source, fake DOM) skips dialogs open befor
   h = run([alertDlg, otherNew]);
   const r = h.findSaveDialog(pre);
   assert.ok(r && r.qualifies === false && r.dlg === otherNew);
+  // new editor layout: only its own naming dialog qualifies, whatever the text says
+  const named = mkDlg('儲存腳本 新腳本名稱', { 'data-name': 'rename-dialog' });
+  for (const d of [mkDlg('發佈腳本 名稱 說明'), mkDlg('重新命名清單 名稱'), mkDlg('儲存腳本 名稱')]) assert.equal(run([d], 'unsaved').findSaveDialog([]).qualifies, false);
+  assert.equal(run([named], 'unsaved').findSaveDialog([]).qualifies, true);
+  // old layout: publish and rename dialogs are still refused by their text
+  for (const d of [mkDlg('發佈腳本 名稱 說明'), mkDlg('重新命名清單')]) assert.equal(run([d]).findSaveDialog([]).qualifies, false);
   // 5) nothing visible → null
   assert.equal(run([]).findSaveDialog([]), null);
 });
@@ -1038,11 +1056,12 @@ function saveBridge(start, name = '') {
   const ed = { getValue: () => st.value, setValue: (v) => { st.value = v; }, focus() {}, getDomNode: () => ({ querySelector: () => ta }) };
   const document = { querySelectorAll: (s) => st.page[s] || [], querySelector: () => null, body: {}, activeElement: null };
   const fns = new Function(
-    'window', 'document', 'ensurePineOpen', 'pineEditorState', 'pineEditor', 'itemText', 'addToChartScopes', 'sleep', 'KeyboardEvent', 'Event',
-    cut('  // ── 自動儲存的防覆寫追蹤', '  function applyEdits(') + cut('  // ── pine_save：', '  async function pineSave(') +
-      cut('  async function pineSave(', '\n  }\n') + '\n  }\nreturn { writeIntoEditor, pineSave, findSaveButton, autoSaveBlockReason, trackSaved };'
+    'window', 'document', 'ensurePineOpen', 'pineEditorState', 'pineEditor', 'itemText', 'addToChartScopes', 'sleep', 'KeyboardEvent', 'Event', 'loadPineAsNewScript', 'BRIDGE_ERR_TAG',
+    'let monacoApi = { Range: class {} };' + cut('  // ── 自動儲存的防覆寫追蹤', '  function getMarkers(') + cut('  // ── pine_save：', '  async function pineSave(') +
+      cut('  /**\n   * AI 的程式碼蓋在使用者另一支腳本上', '  async function pineSave(') + cut('  async function pineSave(', '\n  }\n') + '\n  }\nreturn { markSeen, writeIntoEditor, pineSave, findSaveButton, autoSaveBlockReason, trackSaved, applyEdits, track: () => window.__cp_pine_track };'
   )({}, document, async () => ({ opened: true }), () => ({ script_name: st.name }), () => ed, (e) => e.text || '', () => st.scopes, async () => {},
-    class { constructor(type, init) { Object.assign(this, init, { type }); } }, class {});
+    class { constructor(type, init) { Object.assign(this, init, { type }); } }, class {}, (p) => st.load(p), 'ERR');
+  st.load = async () => ({ ERR: true }); // 測試可換成「開好新腳本」
   return { st, ed, ...fns, write: (code, edit) => fns.writeIntoEditor(ed, code, edit), reason: () => fns.autoSaveBlockReason(st.value) };
 }
 const pine = (title, ...body) => ['//@version=6', `indicator("${title}")`, ...body, 'a = 1', 'b = 2', 'c = 3', 'plot(close)'].join('\n');
@@ -1074,12 +1093,13 @@ test('autosave is allowed for the same script, an edited title and a blank new s
   edit.write(pine('SMC v2'), true);
   assert.equal(edit.reason(), '');
   for (const blank of ['', '//@version=6\nindicator("My script")\nplot(close)']) {
-    const b = saveBridge(blank);
+    const b = saveBridge(blank, '未命名腳本');
     b.write(pine('RSI'));
     b.write(pine('RSI 2'));
     assert.equal(b.reason(), '');
     // 存過之後就是一支真正的腳本：下一個不同的腳本不能存到它上面
     b.st.scopes = [];
+    b.st.name = 'RSI 2';
     b.trackSaved(b.st.value);
     b.write(pine('MACD'));
     assert.match(b.reason(), /RSI 2/);
@@ -1138,11 +1158,761 @@ test('autosave: a shared default title is no proof of the same script; a whole-t
   assert.match(swap.reason(), /SMC/);
 });
 
-test('autosave to TradingView is opt-in: default OFF, only an explicit true turns it on', async () => {
+test('autosave to TradingView: default ON, an old stored false is migrated once, a new false is kept', async () => {
+  assert.equal((await S.getPreferences()).pineAutoSave, true);
+  assert.equal((await S.savePreferences({ pineAutoSave: false })).pineAutoSave, false);
   assert.equal((await S.getPreferences()).pineAutoSave, false);
+  const old = { ...mem[S.STORAGE_KEYS.PREFS] };
+  assert.equal(old.pineAutoSaveV, 2);
+  delete old.pineAutoSaveV; // 1.9.0 以前寫下的 false
+  mem[S.STORAGE_KEYS.PREFS] = old;
+  assert.equal((await S.getPreferences()).pineAutoSave, true);
+  assert.equal((await S.savePreferences({ pineLoopBack: true })).pineAutoSave, true);
   assert.equal((await S.savePreferences({ pineAutoSave: true })).pineAutoSave, true);
   assert.equal((await S.savePreferences({ pineLoopBack: true })).pineAutoSave, true);
   assert.equal((await S.savePreferences({ pineAutoSave: 'yes' })).pineAutoSave, false);
   const html = readFileSync(new URL('../../sidepanel.html', import.meta.url), 'utf8');
-  assert.match(html, /id="cp-pref-pine-autosave" class="cp-checkbox" \/>/);
+  assert.match(html, /id="cp-pref-pine-autosave" class="cp-checkbox" checked \/>/);
+});
+
+test('autosave name: a pre-filled title gets the date and time, so a script with the same name is never overwritten', () => {
+  const { uniqueSaveName } = loadSaveHelpers();
+  assert.equal(uniqueSaveName('SMC', 'ChartPilot-BTCUSDT-20261227-0712'), 'SMC 20261227-0712');
+  assert.equal(uniqueSaveName('SMC 20261227-0712', 'ChartPilot-BTCUSDT-20261227-0712'), 'SMC 20261227-0712');
+  assert.match(uniqueSaveName('SMC', 'no stamp'), /^SMC \d{8}-\d{6}$/); // never sent unstamped
+});
+
+test('add-to-chart is not clicked when it would save over another script of the user', async () => {
+  const build = (dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, '圖表更新') });
+  const no = await runAdd(build, { track: { foreign: true }, blocked: '原本開著另一支腳本' });
+  assert.deepEqual([no.res.clicked, no.res.reason, no.btn.clicked], [false, '原本開著另一支腳本', 0]);
+  const yes = await runAdd(build, { track: { foreign: false }, blocked: '' });
+  assert.deepEqual([yes.res.clicked, yes.btn.clicked], [true, 1]);
+});
+
+test('add-to-chart right after a save: waits for the busy button; a grey update button means the chart is already updated', async () => {
+  let n = 0;
+  const busy = await runAdd((dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, '新增到圖表', { disabled: true }) }), {
+    saveState: 'pending',
+    onSleep: (c) => { if (++n === 3) c.btn.disabled = false; },
+  });
+  assert.deepEqual([busy.res.clicked, busy.btn.clicked], [true, 1]);
+  const grey = (dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, '圖表更新', { disabled: true }) });
+  const done = await runAdd(grey, { saveState: 'saved' });
+  assert.deepEqual([done.res.clicked, done.res.via, done.btn.clicked], [true, 'saved', 0]);
+  const live = await runAdd((dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart', title: '圖表更新' }) }), { saveState: 'saved' });
+  assert.deepEqual([live.res.via, live.btn.clicked], ['saved', 0]);
+  const not = await runAdd(grey, { saveState: 'unsaved' });
+  assert.equal(not.res.clicked, false);
+});
+
+// ── 新版 Pine 編輯器的儲存鈕狀態（unsaved → pending → saved；失敗時按鈕消失） ──
+function liveSave(start, name, onClick) {
+  const b = saveBridge(start, name);
+  const SAVE = '[data-qa-id="pine-script-save-button"]';
+  const PEND = '[data-qa-id="pine-script-save-pending-button"]';
+  let clicks = 0;
+  const mk = () => ({ offsetParent: {}, disabled: false, text: '儲存', getAttribute: () => null, closest() { return this; }, click() { clicks++; onClick(set, b); } });
+  const set = (state) => {
+    b.st.page[SAVE] = state === 'unsaved' || state === 'saved' ? [Object.assign(mk(), { disabled: state === 'saved' })] : [];
+    b.st.page[PEND] = state === 'pending' ? [mk()] : [];
+  };
+  set('unsaved');
+  return { ...b, set, clicks: () => clicks };
+}
+
+test('autosave: the button turning grey is the proof of a save, no shortcut is sent on top', async () => {
+  const b = liveSave(pine('SMC'), 'SMC', (set) => set('saved'));
+  b.write(pine('SMC', 'd = 4'));
+  const r = await b.pineSave({ name: 'auto' });
+  assert.deepEqual([r.saved, r.name, r.via], [true, 'SMC', 'button:button-state']);
+  assert.deepEqual([b.clicks(), b.st.keys], [1, 0]);
+});
+
+test('autosave: pending that never finishes or a vanished button is reported as not saved', async () => {
+  for (const end of ['pending', 'error']) {
+    const b = liveSave(pine('SMC'), 'SMC', (set) => set(end));
+    b.write(pine('SMC', 'd = 4'));
+    const r = await b.pineSave({ name: 'auto' });
+    assert.equal(r.saved, false, end);
+    assert.ok(r.reason);
+  }
+});
+
+test('autosave: an already saved script counts as saved without a click', async () => {
+  const b = liveSave(pine('SMC'), 'SMC', () => {});
+  b.write(pine('SMC', 'd = 4'));
+  b.set('saved');
+  const r = await b.pineSave({ name: 'auto' });
+  assert.deepEqual([r.saved, r.via, b.clicks()], [true, 'already', 0]);
+});
+
+test('autosave: a never-saved draft may be replaced; a renamed long script is still the same script', () => {
+  const draft = saveBridge('//@version=6\nindicator("My script")\nplot(close)', '未命名腳本');
+  draft.write(pine('RSI'));
+  draft.write(pine('MACD', 'x = 1'));
+  assert.equal(draft.reason(), '');
+  const body = Array.from({ length: 30 }, (_, i) => `value${i} = close + ${i}`);
+  const v2 = saveBridge(pine('SMC v1', ...body), 'SMC v1');
+  v2.write(pine('SMC v2', ...body, 'extra = 1'));
+  assert.equal(v2.reason(), '');
+  const other = saveBridge(pine('SMC v1', ...body), 'SMC v1');
+  other.write(pine('MACD', ...body.map((l) => l.replace('close', 'open'))));
+  assert.match(other.reason(), /SMC v1/);
+});
+
+// ── 第二輪驗收的反例：AI 的程式碼不可以存到使用者另一支腳本上 ──
+const longBody = (n, src = 'close') => Array.from({ length: n }, (_, i) => `value${i} = ${src} + ${i}`);
+
+test('autosave never overwrites another script: names, shared titles, partial rewrites, edit drift, emptied editor', () => {
+  const A = pine('Gold Scalper', ...longBody(30));
+  const B = pine('RSI Pro', ...longBody(30, 'open'));
+  const refused = (start, name, ...writes) => {
+    const b = saveBridge(start, name);
+    for (const [code, edit] of writes) b.write(code, edit);
+    assert.notEqual(b.reason(), '', `${name} ${writes.length}`);
+  };
+  for (const name of ['Untitled script', '未命名腳本', 'Gold Scalper', '']) refused(A, name, [B]);
+  refused(pine('RSI', ...longBody(30)), 'RSI', [pine('RSI', ...longBody(30, 'open')).replace(/^[abc] = .*$/gm, '')]); // same title, other code
+  refused(A, 'Gold Scalper', [pine('Other', ...longBody(25), ...longBody(24, 'open'))]); // new title, most lines kept
+  refused(pine('My strategy gold'), 'My strategy gold', [B]);
+  refused('', 'Gold Scalper', [B]); // the user emptied a saved script
+  // edits of 40% each: refused once less than half of the user's script is left
+  const mix = (k) => pine('Gold Scalper X', ...longBody(30).map((l, i) => (i < k ? l.replace('close', 'open') : l)));
+  const drift = saveBridge(A, 'Gold Scalper');
+  drift.write(mix(12), true);
+  assert.equal(drift.reason(), '');
+  drift.trackSaved(drift.st.value); // the script of the user stays the reference after a save
+  drift.write(mix(24), true);
+  assert.notEqual(drift.reason(), '');
+});
+
+test('autosave: a refused script stays refused until it is a script of its own', () => {
+  const b = saveBridge(pine('Gold', ...longBody(30)), 'Gold');
+  b.write(pine('RSI'));
+  b.write(pine('RSI', 'd = 4'), true);
+  assert.notEqual(b.reason(), '');
+  b.st.name = 'RSI copy'; // the user made a copy
+  assert.equal(b.reason(), '');
+  b.write(pine('RSI', 'd = 5'), true);
+  assert.equal(b.reason(), '');
+});
+
+/** 真的有按鈕狀態的編輯器；雲端內容放在 cloud，openNew 模擬「開新腳本」 */
+function cloudEditor(name, code, { dirty = false, canOpenNew = true } = {}) {
+  const cloud = { [name]: dirty ? code + '\nold = 1' : code };
+  const b = liveSave(code, name, (set, x) => { if (!cloud[x.st.name] && x.st.name === '未命名腳本') x.st.name = 'NEW'; cloud[x.st.name] = x.st.value; set('saved'); });
+  const sync = () => b.set(cloud[b.st.name] === b.st.value ? 'saved' : 'unsaved');
+  b.st.sync = sync;
+  b.ed.setValue = (v) => { b.st.value = v; sync(); };
+  b.st.load = async ({ code: c }) => {
+    if (!canOpenNew) return { ERR: true };
+    b.st.name = '未命名腳本';
+    b.st.value = '//@version=6\nindicator("My script")\nplot(close)';
+    b.write(c);
+    return { newScript: true };
+  };
+  sync();
+  return { ...b, cloud, sync };
+}
+
+test('autosave: another script of the AI goes to a new script and the open one keeps its cloud text', async () => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(pine('RSI'));
+  const r = await e.pineSave({ name: 'auto-20261227-080102' });
+  assert.deepEqual([r.saved, r.from, r.name], [true, 'Gold', 'NEW']);
+  assert.deepEqual(e.cloud, { Gold: A, NEW: pine('RSI') });
+  // 下一輪改的是新腳本，直接存
+  e.write(pine('RSI', 'd = 4'));
+  assert.equal((await e.pineSave({ name: 'x' })).saved, true);
+  assert.deepEqual(e.cloud, { Gold: A, NEW: pine('RSI', 'd = 4') });
+});
+
+test('autosave: unsaved work of the user, or no new script, means no save, and the AI code stays in the editor', async () => {
+  const A = pine('Gold', ...longBody(30));
+  for (const opt of [{ dirty: true }, { canOpenNew: false }]) {
+    const e = cloudEditor('Gold', A, opt);
+    const was = { ...e.cloud };
+    e.write(pine('RSI'));
+    const r = await e.pineSave({ name: 'auto' });
+    assert.deepEqual([r.saved, r.blocked, e.clicks()], [false, true, 0]);
+    assert.deepEqual(e.cloud, was);
+    assert.equal(e.st.value, pine('RSI'));
+    assert.notEqual(e.reason(), '');
+  }
+});
+
+test('autosave: not signed in, or a save already running, sends nothing', async () => {
+  const e = liveSave(pine('SMC'), 'SMC', () => {});
+  e.write(pine('SMC', 'd = 4'));
+  e.set('pending');
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  assert.deepEqual([e.clicks(), e.st.keys], [0, 0]);
+  assert.match(bridgeSrc, /window\.is_authenticated === false\) return fail/);
+});
+
+test('a refused save tells the user not to press Ctrl+S; a moved one names both scripts', () => {
+  assert.match(L.describeSaveResult({ saved: false, blocked: true, reason: 'x' }), /不要直接按 Ctrl\+S/);
+  assert.match(L.describeSaveResult({ saved: true, name: 'NEW', from: 'Gold' }), /NEW.*Gold.*沒有更動/);
+});
+
+test('add-to-chart: with no tracking, or with auto-save off, an update that would save is not pressed', async () => {
+  const build = (dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, '圖表更新') });
+  const lost = await runAdd(build, { track: null, saveState: 'unsaved', blocked: '無法確認' });
+  assert.deepEqual([lost.res.clicked, lost.btn.clicked], [false, 0]);
+  const off = await runAdd(build, { saveState: 'unsaved', args: { no_save: true } });
+  assert.deepEqual([off.res.clicked, off.btn.clicked], [false, 0]);
+  assert.match(off.res.reason, /自動儲存已關閉/);
+});
+
+// ── 真的執行 sidepanel 的 runPineLoopCheck（依賴全部注入） ──
+async function runLoop({ autoSave = true, save = async () => ({ status: 'ok', result: { saved: true, name: 'S' } }), errors = [] } = {}) {
+  const sp = readFileSync(new URL('../../src/sidepanel/sidepanel.js', import.meta.url), 'utf8');
+  const fn = (head) => { const i = sp.indexOf(head); return sp.slice(i, sp.indexOf('\n}', i) + 2); };
+  const log = [];
+  const ctx = {
+    ...L, ...(await import('../../src/lib/pine-preflight.js')), AbortController, pineLoopAbort: null, pineLoopBusy: false, activeMode: 'pine', prefs: { pineLoopBack: true, pineAutoSave: autoSave },
+    chartState: { symbol: 'X:Y', interval: '60' }, pineLoop: L.createLoopState({ originalRequest: 'r', symbol: 'X:Y', maxRounds: 10 }),
+    getPreferences: async () => ({ pineAutoSave: autoSave }), setPineLoopBusy() {}, refreshChartContext: async () => {}, readFullPineCode: async () => 'plot(close)',
+    addPineVersion: async () => {}, recordTokenCount: async () => null, loopSleep: async () => {}, captureJudgeShots: async () => ({ images: [], shots: [] }),
+    showDrawToast: (text, kind) => log.push(['toast', kind, text]), endPineLoop: (r) => log.push(['end', r]), sendPineLoopTurn: async (kind) => log.push(['turn', kind]),
+    execOnChart: async (tool, p) => {
+      log.push([tool, p]);
+      if (tool === 'pine_get_errors') return { status: 'ok', result: { errors, warnings: [] } };
+      if (tool === 'pine_save') return save(ctx);
+      return { status: 'ok', result: { clicked: true } };
+    },
+  };
+  await new Function('ctx', `with (ctx) { ${fn('async function runPineLoopCheck(')}\n${fn('async function autoSavePineScript(')}\nreturn runPineLoopCheck(pineLoop.id); }`)(ctx);
+  return { log, names: log.map((l) => l[0]) };
+}
+
+test('loop check: saves, then adds to the chart, then judges; a failed save shows its reason and does not stop it', async () => {
+  const ok = await runLoop();
+  assert.deepEqual(ok.names.slice(0, 4), ['pine_get_errors', 'pine_save', 'toast', 'pine_add_to_chart']);
+  assert.ok(ok.names.includes('turn'));
+  for (const save of [async () => ({ status: 'ok', result: { saved: false, reason: '伺服器錯誤' } }), async () => { throw new Error('伺服器錯誤'); }]) {
+    const bad = await runLoop({ save });
+    const toast = bad.log.find((l) => l[0] === 'toast');
+    assert.equal(toast[1], 'warn');
+    assert.match(toast[2], /伺服器錯誤/);
+    assert.ok(bad.names.includes('pine_add_to_chart') && bad.names.includes('turn'));
+  }
+});
+
+test('loop check: no save when it is off or the code has errors; a stop during the save ends it', async () => {
+  const off = await runLoop({ autoSave: false });
+  assert.equal(off.names.includes('pine_save'), false);
+  assert.deepEqual(off.log.find((l) => l[0] === 'pine_add_to_chart')[1], { no_save: true });
+  const err = await runLoop({ errors: [{ line: 1, message: 'bad' }] });
+  assert.deepEqual([err.names.includes('pine_save'), err.names.includes('pine_add_to_chart')], [false, false]);
+  const stop = await runLoop({ save: async (ctx) => { ctx.pineLoop = null; return { status: 'ok', result: { saved: true } }; } });
+  assert.deepEqual([stop.names.includes('toast'), stop.names.includes('pine_add_to_chart')], [false, false]);
+});
+
+// ── 第三輪驗收的反例 ──
+test('autosave: a number that is part of the name is not a version (EMA 50 / EMA 200)', () => {
+  const b = saveBridge(pine('EMA 50', ...longBody(20)), 'EMA 50');
+  b.write(pine('EMA 200', ...longBody(8), ...longBody(12, 'open')));
+  assert.notEqual(b.reason(), '');
+  const v = saveBridge(pine('SMC v2', ...longBody(20)), 'SMC');
+  v.write(pine('SMC v3.1', ...longBody(20), 'y = 1'));
+  assert.equal(v.reason(), '');
+});
+
+test('autosave: the user types while the code is being moved: nothing is saved over the open script', async () => {
+  const A = pine('Gold');
+  const e = cloudEditor('Gold', A);
+  e.write(pine('RSI'));
+  e.st.load = async () => { e.ed.setValue(A + '\nmine = 1'); return { ERR: true }; };
+  const r = await e.pineSave({ name: 'auto' });
+  assert.deepEqual([r.saved, r.blocked, e.clicks()], [false, true, 0]);
+  assert.match(r.reason, /版本紀錄/); // the AI code is not in the editor any more
+  assert.deepEqual([e.cloud, e.st.value], [{ Gold: A }, A + '\nmine = 1']);
+  assert.notEqual(e.reason(), '');
+  // even a loader that wrongly reports success does not lead to a save over the open script
+  const w = cloudEditor('Gold', A);
+  w.write(pine('RSI'));
+  w.st.load = async ({ code }) => { w.write(code); return { newScript: true }; };
+  assert.equal((await w.pineSave({ name: 'auto' })).saved, false);
+  assert.deepEqual(w.cloud, { Gold: A });
+});
+
+test('autosave: a hand edit made after the last save is never dropped for a new script', async () => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(A + '\nai = 1');
+  assert.equal((await e.pineSave({ name: 'x' })).saved, true);
+  const mine = A + '\nai = 1\nmine = 2';
+  e.ed.setValue(mine);
+  e.write(pine('RSI'));
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, e.cloud.Gold], [false, A + '\nai = 1']);
+  assert.match(r.reason, /未儲存的修改/);
+  assert.equal(e.st.value, pine('RSI')); // nothing was touched, Ctrl+Z still brings the edit back
+  // 使用者按 Ctrl+Z 並自己存好：之後恢復正常
+  e.ed.setValue(mine);
+  e.cloud.Gold = mine;
+  e.st.sync();
+  e.write(mine + '\nai = 3', true);
+  assert.equal(e.reason(), '');
+  assert.equal((await e.pineSave({ name: 'x' })).saved, true);
+  assert.equal(e.cloud.Gold, mine + '\nai = 3');
+});
+
+test('autosave: an error while moving keeps the AI code in the editor; a page that never settles is not moved', async () => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(pine('RSI'));
+  e.st.load = async () => { throw new Error('menu'); };
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, r.blocked, e.st.value, e.clicks()], [false, true, pine('RSI'), 0]);
+  assert.match(r.reason, /menu/);
+  assert.notEqual(e.reason(), '');
+  const s = cloudEditor('Gold', A);
+  s.write(pine('RSI'));
+  let loads = 0;
+  s.st.load = async () => { loads++; return { newScript: true }; };
+  s.ed.setValue = (v) => { s.st.value = v; s.set('unsaved'); };
+  assert.equal((await s.pineSave({ name: 'x' })).saved, false);
+  assert.deepEqual([loads, s.st.value, s.cloud.Gold], [0, pine('RSI'), A]);
+});
+
+test('autosave: an inline fix counts as a write of the AI', () => {
+  const b = saveBridge(pine('Gold', ...longBody(30)), 'Gold');
+  b.ed.getModel = () => ({ getLineCount: () => 40, getLineContent: () => '' });
+  b.ed.executeEdits = (_, ops) => { b.st.value = ops[0].text; };
+  assert.equal(b.applyEdits([{ startLine: 1, endLine: 40, text: pine('RSI') }]), true);
+  assert.match(b.reason(), /「Gold」.*會覆蓋它/);
+});
+
+test('autosave: the naming dialog gets a stamped name; a failed save is not reported as saved; no shortcut on the new editor', async () => {
+  const SEL = /const SAVE_DIALOG_SELECTORS = '([^']+)'/.exec(bridgeSrc)[1];
+  const start = '//@version=6\nindicator("My script")\nplot(close)';
+  let input;
+  const b = liveSave(start, '未命名腳本', (set, x) => {
+    input = { offsetParent: {}, value: 'RSI', getAttribute: () => null, dispatchEvent() {} };
+    const ok = { offsetParent: {}, text: '儲存', getAttribute: () => null, click() { x.st.page[SEL] = []; x.st.name = input.value; set('saved'); } };
+    x.st.page[SEL] = [{ offsetParent: {}, textContent: '儲存腳本', getAttribute: (k) => (k === 'data-name' ? 'rename-dialog' : null), querySelector: () => null, querySelectorAll: (s) => (s === 'input' ? [input] : [ok]), contains: () => false }];
+  });
+  b.write(pine('RSI'));
+  const r = await b.pineSave({ name: 'ChartPilot-X-20261227-080102' });
+  assert.deepEqual([r.saved, input.value, r.name], [true, 'RSI 20261227-080102', 'RSI 20261227-080102']);
+  for (const end of ['unsaved', 'pending']) {
+    const f = liveSave(pine('SMC'), 'SMC', (set) => set('pending'));
+    f.write(pine('SMC', 'd = 4'));
+    let polls = 0;
+    const page = f.st.page;
+    f.st.page = new Proxy(page, { get: (o, k) => { if (/pending/.test(String(k)) && f.clicks() && ++polls === 5) f.set(end); return o[k]; } });
+    const x = await f.pineSave({ name: 'x' });
+    assert.deepEqual([x.saved, f.clicks(), f.st.keys], [false, 1, 0], end);
+  }
+  const none = liveSave(pine('SMC'), 'SMC', () => {}); // the click has no effect at all
+  none.write(pine('SMC', 'd = 4'));
+  assert.equal((await none.pineSave({ name: 'x' })).saved, false);
+  assert.equal(none.st.keys, 0);
+});
+
+test('page-bridge reads the script name from the title button, not from the panel title', () => {
+  const i = bridgeSrc.indexOf('  function pineEditorState() {');
+  const src = bridgeSrc.slice(i, bridgeSrc.indexOf('\n  }\n', i) + 4);
+  const el = (text) => ({ textContent: text });
+  const read = (map) => new Function('document', src + '\nreturn pineEditorState();')({
+    querySelector: (s) => (/monaco/.test(s) ? {} : { textContent: '', querySelector: (q) => map(q) }),
+  }).script_name;
+  assert.equal(read((q) => (/pine-script-title-button/.test(q) ? el('Gold') : el('Pine編輯器'))), 'Gold');
+  assert.equal(read((q) => (/pine-script-title-button.*h2/.test(q) ? el('Gold') : el('Gold 選單'))), 'Gold');
+  assert.equal(read((q) => (/pine-script-title-button/.test(q) ? null : el('Pine編輯器'))), null);
+});
+
+test('loading a script: only a real blank new script is written into; EMA 200 does not replace EMA 50', async () => {
+  const i = bridgeSrc.indexOf('  async function loadPineAsNewScript(');
+  const src = bridgeSrc.slice(i, bridgeSrc.indexOf('\n  }\n', i) + 4);
+  const iso = bridgeSrc.slice(bridgeSrc.indexOf('  // ── 自動儲存的防覆寫追蹤'), bridgeSrc.indexOf('  // ── 防覆寫追蹤結束'));
+  const TPL = '//@version=6\nindicator("My script")\nplot(close)';
+  const run = async (start, name, code, onOpen, p = {}) => {
+    const st = { value: start, name, writes: 0 };
+    const fn = new Function('window', 'pineEditorState', 'ensurePineOpen', 'currentEditorCode', 'isUntouchedBlankTemplate', 'pineSetScript', 'resolveScriptKind', 'openNewBlankScript', 'sleep', 'unsavedPromptVisible', 'countBodyLines', 'bridgeError', 'BRIDGE_ERR_TAG', 'saveButtonState',
+      iso + src + '\nreturn loadPineAsNewScript;')({}, () => ({ script_name: st.name }), async () => ({ opened: true }), () => st.value, (c) => c === TPL,
+      async ({ code: c }) => { st.writes++; st.value = c; return { loaded: true }; }, () => 'indicator', async () => { onOpen(st); return { clicked: true }; }, async () => {}, () => false,
+      (c) => c.split('\n').length, (_, error) => ({ ERR: true, error }), 'ERR', () => 'saved');
+    return { r: await fn({ code, ...p }), st };
+  };
+  const open = (st) => { st.value = TPL; st.name = '未命名腳本'; };
+  const ok = await run(pine('EMA 50'), 'EMA 50', pine('EMA 200'), open);
+  assert.deepEqual([ok.r.newScript, ok.st.name], [true, '未命名腳本']);
+  const same = await run(pine('EMA 50'), 'EMA 50', pine('EMA 50', 'x = 1'), open);
+  assert.deepEqual([same.r.newScript, same.st.name], [false, 'EMA 50']);
+  const typed = await run(pine('EMA 50'), 'EMA 50', pine('RSI'), (st) => { st.value += '\nmine = 1'; }, { force_new: true });
+  assert.deepEqual([typed.r.ERR, typed.st.writes], [true, 0]);
+});
+
+// ── 第三輪驗收的反例 ──
+test('autosave: two different scripts that share a plain title are two scripts', async () => {
+  const mine = pine('RSI', 'len = input.int(14)', 'r = ta.rsi(close, len)', 'm = ta.sma(r, 9)');
+  const e = cloudEditor('RSI', mine);
+  e.write(pine('RSI', 'src = hl2', 'fast = ta.ema(src, 5)', 'slow = ta.ema(src, 35)', 'x = fast - slow'));
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, r.from, e.cloud.RSI], [true, 'RSI', mine]);
+});
+
+test('autosave: what the user typed in an unsaved AI draft is not dropped for another script', async () => {
+  const e = cloudEditor('未命名腳本', '');
+  e.write(pine('SMC', ...longBody(20)));
+  const typed = e.st.value + '\nmine = 1';
+  e.ed.setValue(typed);
+  e.write(typed + '\nai = 1'); // the AI goes on with the same script: fine
+  assert.equal(e.reason(), '');
+  e.ed.setValue(e.st.value + '\nmine2 = 1');
+  e.write(pine('MACD', ...longBody(20, 'open')));
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, r.blocked, e.clicks()], [false, true, 0]);
+  assert.match(r.reason, /草稿上手動改過/);
+});
+
+test('autosave: typing in the AI code that stands over a saved script does not block the move', async () => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(pine('RSI', ...longBody(20, 'open')));
+  const typed = e.st.value + '\nmine = 1';
+  e.ed.setValue(typed);
+  e.write(typed + '\nai = 1', true);
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, r.from, e.cloud.Gold], [true, 'Gold', A]);
+  assert.match(e.st.value, /mine = 1/);
+  // but a third script would drop the typed line
+  const f = cloudEditor('Gold', A);
+  f.write(pine('RSI', ...longBody(20, 'open')));
+  f.ed.setValue(f.st.value + '\nmine = 1');
+  f.write(pine('MACD', ...longBody(20, 'high')));
+  const s = await f.pineSave({ name: 'x' });
+  assert.deepEqual([s.saved, f.cloud], [false, { Gold: A }]);
+  assert.match(s.reason, /AI 寫的程式碼上手動改過/);
+});
+
+test('autosave: the "AI code is not in the editor" mark ends when the user saves or opens another script', async () => {
+  const A = pine('Gold');
+  const start = async () => {
+    const e = cloudEditor('Gold', A);
+    e.write(pine('RSI'));
+    e.st.load = async () => { e.ed.setValue(A + '\nmine = 1'); return { ERR: true }; };
+    assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+    assert.match(e.reason(), /版本紀錄/);
+    return e;
+  };
+  const saved = await start();
+  saved.cloud.Gold = saved.st.value;
+  saved.st.sync();
+  assert.doesNotMatch(saved.reason(), /版本紀錄/);
+  const other = await start();
+  other.st.name = 'Other';
+  assert.doesNotMatch(other.reason(), /版本紀錄/);
+});
+
+test('autosave: typing in the new script before the save click stops the save', async () => {
+  const e = cloudEditor('Gold', pine('Gold'));
+  e.write(pine('RSI'));
+  const load = e.st.load;
+  e.st.load = async (p) => { const r = await load(p); e.ed.setValue(e.st.value + '\nmine = 1'); return r; };
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, e.clicks()], [false, 0]);
+  assert.match(r.reason, /另存途中/);
+});
+
+// ── 第四輪驗收的反例：短腳本不分家、使用者手動加的內容不會無聲消失 ──
+const typeLine = (e, line) => e.ed.setValue(e.st.value.replace('plot(close)', line + '\nplot(close)'));
+
+test('autosave: small edits of a short script stay in the same script, round after round', async () => {
+  const e = cloudEditor('RSI', pine('RSI', 'x = 1'));
+  for (let i = 0; i < 12; i++) {
+    const lines = e.st.value.split('\n');
+    lines[2 + (i % 4)] = `n${i} = ${i}`;
+    e.write(lines.join('\n'), true);
+    const r = await e.pineSave({ name: 'x' });
+    assert.deepEqual([r.saved, r.from], [true, undefined], `round ${i}`);
+  }
+  assert.deepEqual(Object.keys(e.cloud), ['RSI']);
+  // one edit that changes 3 of 5 lines, with a hand-typed line that stays
+  const f = cloudEditor('RSI', pine('RSI', 'x = 1'));
+  typeLine(f, 'mine = 1');
+  f.write(f.st.value.replace('a = 1', 'a = 9').replace('b = 2', 'b = 9').replace('c = 3', 'c = 9'), true);
+  assert.equal((await f.pineSave({ name: 'x' })).saved, true);
+  assert.match(f.cloud.RSI, /mine = 1/);
+});
+
+test('autosave: a rewrite that leaves out what the user typed is not saved, and says how to get it back', async () => {
+  const A = pine('Gold', ...longBody(20));
+  const start = async (typed) => {
+    const e = cloudEditor('Gold', A);
+    e.write(A + '\nai = 1');
+    await e.pineSave({ name: 'x' });
+    typeLine(e, typed);
+    return e;
+  };
+  const e = await start('mine = 1');
+  const saved = e.cloud.Gold;
+  e.write(A + '\nai = 2');
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, r.missing, e.cloud.Gold], [false, true, saved]);
+  assert.match(r.reason, /mine = 1.*Ctrl\+Z.*Ctrl\+S/);
+  const text = L.describeSaveResult(r);
+  assert.match(text, /mine = 1/);
+  assert.doesNotMatch(text, /會蓋掉原本/);
+  // the next edit does not make it forget; the user's own save ends it
+  e.write(e.st.value.replace('ai = 2', 'ai = 3'), true);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  e.cloud.Gold = e.st.value;
+  e.st.sync();
+  e.write(e.st.value.replace('ai = 3', 'ai = 4'), true);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, true);
+
+  // kept (also when only the spacing changed), typed and deleted again, removed by an edit, or read by the AI first: saved
+  const kept = await start('mine = 1');
+  kept.write(A + '\nai = 2\nmine=1');
+  const gone = await start('mine = 1');
+  gone.write(gone.st.value + '\nx = 1', true);
+  gone.ed.setValue(gone.st.value.replace('mine = 1\n', ''));
+  gone.write(A + '\nai = 2');
+  const cut = await start('mine = 1');
+  cut.write(cut.st.value.replace('mine = 1\n', ''), true);
+  const read = await start('mine = 1');
+  read.markSeen(read.st.value);
+  read.write(A + '\nai = 2');
+  for (const [name, x] of Object.entries({ kept, gone, cut, read })) assert.equal((await x.pineSave({ name: 'x' })).saved, true, name);
+});
+
+test('autosave: unsaved work from before the first AI write counts as typed by the user', async () => {
+  const A = pine('Gold', ...longBody(20));
+  const run = async (seen) => {
+    const e = cloudEditor('Gold', A, { dirty: true });
+    if (seen) e.markSeen(A);
+    e.write(A.replace('value3 = close + 3', 'value3 = open'));
+    return e.pineSave({ name: 'x' });
+  };
+  assert.equal((await run(false)).missing, true);
+  assert.equal((await run(true)).saved, true);
+});
+
+test('autosave: a typed line in the AI code, or a restored and reworked script, is never dropped in silence', async () => {
+  const A = pine('Gold', ...longBody(30));
+  const B = pine('RSI', ...longBody(20, 'open'));
+  const e = cloudEditor('Gold', A);
+  e.write(B);
+  typeLine(e, 'mine = 1');
+  e.write(B + '\nai = 1');
+  const r = await e.pineSave({ name: 'x' });
+  assert.deepEqual([r.saved, e.cloud], [false, { Gold: A }]);
+  assert.match(r.reason, /手動改過/);
+  const f = cloudEditor('Gold', A);
+  f.write(B);
+  const mine = A.split('\n').map((l, i) => (i > 2 && i < 16 ? l + ' + 100' : l)).join('\n');
+  f.ed.setValue(mine);
+  f.write(A + '\nai = 1');
+  assert.equal((await f.pineSave({ name: 'x' })).saved, false);
+  assert.deepEqual(f.cloud, { Gold: A });
+});
+
+test('only a read by the AI counts as seen: the panel, the graph and the tuner mark their reads as internal', () => {
+  assert.match(bridgeSrc, /!\(p && p\.internal\)\) markSeen\(out\.code\)/);
+  for (const file of ['sidepanel/sidepanel.js', 'lib/tune/runner.js', 'lib/pine-graph.js']) {
+    const src = readFileSync(new URL('../../src/' + file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /'pine_read_script', \{(?! internal: true)/, file);
+  }
+  assert.match(readFileSync(new URL('../../src/lib/pine-graph.js', import.meta.url), 'utf8'), /params = \{ internal: true, start_line/);
+});
+
+test('add-to-chart: a new draft of the user is added, but not the tracked script and not an update', async () => {
+  const run = (text, opts) => runAdd((dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, text) }), { track: { foreign: true }, saveState: 'unsaved', blocked: '無法確認', draft: true, ...opts });
+  const clicked = async (...a) => (await run(...a)).btn.clicked;
+  assert.equal(await clicked('新增到圖表'), 1);
+  assert.equal(await clicked('新增到圖表', { tracked: true }), 0);
+  assert.equal(await clicked('圖表更新'), 0);
+  assert.equal(await clicked('新增到圖表', { draft: false }), 0);
+});
+
+// ── 第五輪驗收的反例 ──
+const { mock } = await import('node:test');
+const watched = (fn) => async () => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  try { await fn((ms) => mock.timers.tick(ms)); } finally { mock.timers.reset(); }
+};
+
+test('autosave: after a refusal, saving by hand starts again from that version', watched(async (tick) => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(A + '\nai = 1', true);
+  await e.pineSave({ name: 'x' });
+  e.ed.setValue(e.st.value + '\nmine = 1');
+  e.write(A + '\nai = 2');
+  assert.equal((await e.pineSave({ name: 'x' })).missing, true);
+  tick(700);
+  assert.notEqual(e.reason(), '', 'still refused while nothing is saved');
+  e.cloud.Gold = e.st.value;
+  e.sync();
+  tick(700);
+  e.ed.setValue(e.st.value + '\nother = 1');
+  e.write(e.st.value.replace('ai = 2', 'ai = 3'), true);
+  assert.equal(e.reason(), '');
+  // foreign code refused, then saved by the user himself
+  const f = cloudEditor('Gold', A, { dirty: true });
+  f.write(pine('RSI', ...longBody(20, 'open')));
+  assert.equal((await f.pineSave({ name: 'x' })).saved, false);
+  f.cloud.Gold = f.st.value;
+  f.sync();
+  tick(700);
+  f.write(f.st.value + '\nz = 1', true);
+  assert.equal(f.reason(), '');
+}));
+
+test('autosave: a line typed while the save runs is not taken as saved', watched(async (tick) => {
+  const A = pine('Gold', ...longBody(30));
+  let e;
+  e = liveSave(A, 'Gold', (set) => { e.st.value += '\nmine = 1'; set('saved'); });
+  e.write(A + '\nai = 1', true);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, true);
+  tick(700); // 按鈕一直顯示已儲存，不代表那行存進去了
+  e.write(A + '\nai = 2');
+  assert.match(e.reason(), /mine = 1/);
+}));
+
+test('autosave: scripts that keep a default title stay one script over many rewrites', async () => {
+  const e = cloudEditor('My script', pine('My script', ...longBody(12)));
+  for (let i = 0; i < 12; i++) {
+    const lines = e.st.value.split('\n');
+    lines[2 + (i % 12)] = 'r' + i + ' = ' + i;
+    lines[2 + ((i + 5) % 12)] = 's' + i + ' = ' + i;
+    e.write(lines.join('\n'));
+    const r = await e.pineSave({ name: 'x' });
+    assert.deepEqual([r.saved, r.from], [true, undefined], 'round ' + i);
+  }
+  e.write(pine('My script', ...longBody(12, 'volume')));
+  assert.notEqual(e.reason(), '');
+});
+
+// ── 第六輪驗收的反例 ──
+const refusedOnce = async (e, A) => {
+  e.write(A + '\nai = 1', true);
+  await e.pineSave({ name: 'x' });
+  e.ed.setValue(e.st.value + '\nmine = 1');
+  e.write(A + '\nai = 2');
+  assert.equal((await e.pineSave({ name: 'x' })).missing, true);
+};
+
+test('autosave: after a refusal the user opens his own script with the same title: the AI code does not go over it', watched(async (tick) => {
+  const mineBody = (n) => [...longBody(10), ...Array.from({ length: n }, (_, i) => 'own' + i + ' = high - ' + i)];
+  for (const name of ['RSI', 'My script']) {
+    const A = pine(name, ...longBody(20));
+    const e = cloudEditor('未命名腳本', '');
+    e.write(A);
+    await e.pineSave({ name: 'x' });
+    e.ed.setValue(e.st.value + '\nmine = 1');
+    e.write(A + '\nai = 2');
+    assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+    tick(300);
+    const his = pine(name, ...mineBody(12));
+    e.st.name = 'His';
+    e.cloud.His = his;
+    e.ed.setValue(his);
+    tick(700);
+    e.write(A + '\nai = 3');
+    await e.pineSave({ name: 'x' });
+    assert.equal(e.cloud.His, his, name);
+  }
+}));
+
+test('autosave: typing or switching script while the user saves by himself', watched(async (tick) => {
+  const A = pine('Gold', ...longBody(30));
+  const start = async () => {
+    const e = cloudEditor('Gold', A);
+    await refusedOnce(e, A);
+    e.set('pending');
+    tick(150);
+    return e;
+  };
+  const typed = await start();
+  typed.cloud.Gold = typed.st.value;
+  typed.st.value += '\nlate = 1';
+  typed.set('saved');
+  tick(300);
+  typed.write(A + '\nai = 3');
+  assert.match(typed.reason(), /late = 1/);
+
+  const gone = await start();
+  const other = pine('Gold', ...longBody(14), ...Array.from({ length: 16 }, (_, i) => 'own' + i + ' = high'));
+  gone.cloud.Gold = gone.st.value;
+  gone.st.name = 'Other';
+  gone.cloud.Other = other;
+  gone.ed.setValue(other);
+  tick(300);
+  gone.write(A + '\nai = 3');
+  await gone.pineSave({ name: 'x' });
+  assert.equal(gone.cloud.Other, other);
+}));
+
+test('autosave: Ctrl+Z back to an earlier text of the AI is not the script of the user', async () => {
+  const A = pine('RSI', ...longBody(20));
+  const e = cloudEditor('RSI', A);
+  const mine = A + '\nmine = 1';
+  e.ed.setValue(mine);
+  const F1 = pine('RSI', ...longBody(8), ...Array.from({ length: 12 }, (_, i) => 'f' + i + ' = low'));
+  e.write(F1);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  e.write(pine('MACD', ...Array.from({ length: 20 }, (_, i) => 'g' + i + ' = volume')));
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  e.ed.setValue(F1);
+  e.write(F1 + '\nmore = 1', true);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  assert.equal(e.cloud.RSI, A);
+});
+
+test('autosave: the AI repeats the saved version over a typed line; a stale button does not count as a save', watched(async (tick) => {
+  const A = pine('Gold', ...longBody(30));
+  const e = cloudEditor('Gold', A);
+  e.write(A + '\nai = 1', true);
+  await e.pineSave({ name: 'x' });
+  const v1 = e.st.value;
+  e.ed.setValue(v1 + '\nmine = 1');
+  e.write(v1);
+  assert.equal((await e.pineSave({ name: 'x' })).missing, true);
+
+  const s = cloudEditor('Gold', A);
+  await refusedOnce(s, A);
+  tick(300);
+  s.write(A + '\nai = 3');
+  s.set('saved'); // 剛寫入，按鈕還沒更新
+  tick(300);
+  assert.match(s.reason(), /mine = 1/);
+}));
+
+test('add-to-chart: a refusal also starts watching for a save by the user', async () => {
+  const build = (dom) => ({ btn: dom.mk('button', { 'data-qa-id': 'add-script-to-chart' }, '圖表更新') });
+  assert.equal((await runAdd(build, { track: { foreign: true }, saveState: 'unsaved', blocked: '別支' })).watched, true);
+});
+
+test('autosave: Ctrl+Z to an AI text plus a typed line, or an AI text the user saved himself', async () => {
+  const A = pine('RSI', ...longBody(20));
+  const F1 = pine('RSI', ...longBody(8), ...Array.from({ length: 12 }, (_, i) => 'f' + i + ' = low'));
+  const F2 = pine('MACD', ...Array.from({ length: 20 }, (_, i) => 'g' + i + ' = volume'));
+  const start = () => {
+    const e = cloudEditor('RSI', A);
+    e.ed.setValue(A + '\nmine = 1');
+    e.write(F1);
+    return e;
+  };
+  const e = start();
+  e.ed.setValue(F1 + '\nhand = 1');
+  e.write(F2);
+  e.ed.setValue(F1 + '\nhand = 1');
+  e.write(F1 + '\nhand = 1\nmore = 1', true);
+  assert.equal((await e.pineSave({ name: 'x' })).saved, false);
+  assert.equal(e.cloud.RSI, A);
+
+  const s = start();
+  s.write(F2);
+  s.ed.setValue(F1);
+  s.cloud.RSI = F1;
+  s.sync();
+  s.write(F1 + '\nmore = 1', true);
+  assert.equal((await s.pineSave({ name: 'x' })).saved, true);
 });

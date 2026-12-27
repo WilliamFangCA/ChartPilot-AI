@@ -125,6 +125,7 @@ import {
   loopSleep,
   makeVersionEntry,
   maybeAutoSave,
+  describeSaveResult,
   errorsKey,
   pineVersionFilename,
   planScreenshotTimeframes,
@@ -151,7 +152,7 @@ let prefs = {
   confirmDestructive: true,
   autoVerifyPine: true,
   pineLoopBack: true,
-  pineAutoSave: false,
+  pineAutoSave: true,
   defaultMode: 'copilot',
   chatFontSize: 13,
   uiFontSize: 12,
@@ -3008,7 +3009,7 @@ async function sendUserMessage(overrideText = null, options = {}) {
 
 // ── P4：Pine loop back 自動檢查迴圈（改完程式碼 → 存本機版本 → 查編譯錯誤 → 加到圖表 → 再查一次錯誤 → 截圖（可多時框）→ AI 判斷，最多 10 輪）──
 // 判斷規則都在 src/lib/pine-loop.js；這裡只負責呼叫圖表、存版本與送出自動回合。
-// 任何失敗只結束迴圈並提示，不會中斷對話。使用者開啟 pineAutoSave（預設關閉）時，加到圖表後仍無錯的輪次才呼叫 pine_save。
+// 任何失敗只結束迴圈並提示，不會中斷對話。pineAutoSave（預設開啟）時，編譯無錯的輪次先 pine_save 再加到圖表。
 
 function applyPineLoopPref() {
   const on = prefs.pineLoopBack !== false;
@@ -3068,12 +3069,12 @@ function endPineLoop(reason, detail = '') {
 
 /** 讀出編輯器完整程式碼（大腳本分頁讀取） */
 async function readFullPineCode() {
-  let res = await execOnChart('pine_read_script', {});
+  let res = await execOnChart('pine_read_script', { internal: true });
   if (res.status !== 'ok') throw new Error(res.result?.error || '無法讀取 Pine 編輯器程式碼');
   let r = res.result || {};
   const parts = [String(r.code ?? '')];
   for (let i = 0; i < 40 && r.truncated && r.next_start_line; i++) {
-    res = await execOnChart('pine_read_script', { start_line: r.next_start_line });
+    res = await execOnChart('pine_read_script', { internal: true, start_line: r.next_start_line });
     if (res.status !== 'ok') throw new Error(res.result?.error || '無法讀取 Pine 編輯器程式碼');
     r = res.result || {};
     parts.push(String(r.code ?? ''));
@@ -3207,8 +3208,14 @@ async function runPineLoopCheck(loopId) {
     };
     if (dec.action === 'fix-errors') return void (await sendFix(errors, warnings));
 
-    // 3. 沒有編譯錯誤：加到圖表 → 等圖表繪製 → 截圖 + 指標數值
-    const add = await execOnChart('pine_add_to_chart', {});
+    // 3. 沒有編譯錯誤：先存檔（已存過的腳本有未存修改時，直接加到圖表會跳出「儲存變更？」視窗卡住）
+    //    → 加到圖表 → 等圖表繪製 → 截圖 + 指標數值。存檔失敗不中斷迴圈
+    const autoSave = (await getPreferences().catch(() => prefs)).pineAutoSave === true; // 重讀：可能在另一個側邊欄改過
+    if (!alive()) return;
+    const saveInfo = autoSave ? await maybeAutoSave(dec, () => autoSavePineScript(st)) : null; // 閘門在 pine-loop.js（有測試）
+    if (!alive()) return;
+    if (saveInfo) showDrawToast(describeSaveResult(saveInfo), saveInfo.saved ? 'ok' : 'warn');
+    const add = await execOnChart('pine_add_to_chart', { no_save: !autoSave });
     if (!alive()) return;
     const addInfo =
       add.status === 'ok' && add.result && typeof add.result === 'object'
@@ -3227,9 +3234,6 @@ async function runPineLoopCheck(loopId) {
       if (lateDec.action === 'stop') return void endPineLoop(lateDec.reason, lateDec.detail || '');
       return void (await sendFix(lateErrors, Array.isArray(late.result?.warnings) ? late.result.warnings : []));
     }
-    // 使用者開啟了自動儲存才存；確定加到圖表後也沒有錯誤才存（失敗不中斷迴圈）
-    const saveInfo = prefs.pineAutoSave === true && addInfo.clicked && lateOk ? await maybeAutoSave(dec, () => autoSavePineScript(st)) : null; // 閘門在 pine-loop.js（有測試）
-    if (!alive()) return;
     const { images: shotImages, shots } = await captureJudgeShots(st, ac, alive);
     if (!alive()) return;
     const shot = shotImages.length > 0;

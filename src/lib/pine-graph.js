@@ -101,7 +101,7 @@ export function requestPineGraph({ code, query = '' }, { timeoutMs = PINE_GRAPH_
 /** 經 pine_read_script 讀出編輯器整份腳本（依 next_start_line 分頁讀到完整為止） */
 async function readWholeScript(execOnChart) {
   const parts = [];
-  let params = {};
+  let params = { internal: true }; // AI 只會看到其中幾段，不算讀過整份
   let from = 1;
   for (let page = 0; page < MAX_PAGES; page++) {
     const res = await execOnChart('pine_read_script', params);
@@ -114,7 +114,7 @@ async function readWholeScript(execOnChart) {
     const next = Number(r.next_start_line);
     if (!(next > from)) break; // 沒有前進：寧可失敗，也不要索引不完整的腳本
     from = next;
-    params = { start_line: next };
+    params = { internal: true, start_line: next };
   }
   throw new Error('無法完整讀取 Pine 腳本');
 }
